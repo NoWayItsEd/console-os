@@ -1,0 +1,9 @@
+[Unit]
+Description=Open the phone remote's port when Home asks for it
+
+[Path]
+PathExists=/run/refluxos/phone-port-request
+Unit=refluxos-phone-port.service
+
+[Install]
+WantedBy=multi-user.target

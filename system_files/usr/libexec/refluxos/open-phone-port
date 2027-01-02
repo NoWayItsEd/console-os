@@ -1,0 +1,10 @@
+#!/usr/bin/bash
+# Lets phones on the home network reach the RefluxOS phone remote (tcp 8484).
+# Runs as root when Home turns the phone remote on. The page itself only
+# answers to the secret code in its address, and only while the switch is on.
+rm -f /run/refluxos/phone-port-request
+command -v firewall-cmd >/dev/null || exit 0
+firewall-cmd --state >/dev/null 2>&1 || exit 0
+firewall-cmd --query-port=8484/tcp >/dev/null 2>&1 && exit 0
+firewall-cmd --permanent --add-port=8484/tcp
+firewall-cmd --add-port=8484/tcp

@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 
 os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
 os.environ["SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS"] = "1"
@@ -19,6 +20,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import focus  # noqa: E402
 import limits  # noqa: E402
+import more  # noqa: E402
 import padinput  # noqa: E402
 import panels  # noqa: E402
 import profiles  # noqa: E402
@@ -118,6 +120,11 @@ ROW_ICONS = {
     "background": "image", "default": "image", "picture": "image", "achievement": "trophy",
     "friend": "profile", "friendslist": "external", "game": "downloads", "limit": "hourglass",
     "extra": "clock", "suspend": "sleep", "reboot": "restart", "poweroff": "power",
+    "system": "gauge", "storage": "disk", "controllers": "gamepad", "idle": "clock",
+    "phone": "external", "backup": "update", "disk": "disk", "sized": "gamepad",
+    "rumble": "gamepad", "deadzone": "gamepad", "test": "gamepad", "saver": "clock",
+    "autosleep": "sleep", "save": "downloads", "restore": "restart", "newcode": "lock",
+    "folder": "apps", "video": "play", "song": "music",
 }
 
 
@@ -183,6 +190,10 @@ class Home:
         self.last_axis_move = 0
         self.overlay = False     # drawn on top of Steam, input comes through INPUT_FIFO
         self.fifo = None
+        self.last_input = time.time()
+        self.saver = False        # the screensaver is showing
+        self.idle = more.idle_settings()
+        self.idle_read = 0
         self.leave_app = False   # set by SIGUSR1 (Back to Home in the Xbox-button menu)
         signal.signal(signal.SIGUSR1, lambda *_: setattr(self, "leave_app", True))
         self.sleep_asked = False  # set by SIGUSR2 (Sleep in the Xbox-button menu)
@@ -251,6 +262,8 @@ class Home:
                        about="Games being downloaded or updated"),
                   Tile("panel", "Friends", small, icon="friends", panel="friends",
                        about="See who is online"),
+                  Tile("panel", "My media", small, icon="play", panel="media",
+                       about="Your own videos and music, also from a USB stick"),
                   Tile("panel", "Settings", small, icon="settings", panel="settings",
                        about="Sound, Wi-Fi, controllers, colours and more"),
                   Tile("panel", "Update", small, icon="update", panel="update",
@@ -463,11 +476,84 @@ class Home:
 
     # ---- drawing ---------------------------------------------------------
 
+    def draw_saver(self):
+        """A dim logo and the time, drifting slowly so nothing burns into the TV."""
+        c = self.canvas
+        c.fill((0, 0, 0))
+        now = time.time()
+        clock = self.f_big.render(time.strftime("%H:%M"), True, (150, 140, 170))
+        logo = ui.keep("saverlogo", self.saver_logo)
+        width = max(clock.get_width(), logo.get_width() if logo else 0)
+        height = clock.get_height() + (logo.get_height() + 30 if logo else 0)
+        # Two slow sine waves with unrelated periods wander over the whole screen.
+        x = (W - width - 160) * (0.5 + 0.5 * math.sin(now / 37.0)) + 80
+        y = (H - height - 160) * (0.5 + 0.5 * math.sin(now / 23.0 + 1.3)) + 80
+        if logo:
+            c.blit(logo, (int(x + (width - logo.get_width()) / 2), int(y)))
+            y += logo.get_height() + 30
+        c.blit(clock, (int(x + (width - clock.get_width()) / 2), int(y)))
+
+    def saver_logo(self):
+        try:
+            logo = pygame.image.load("/usr/share/pixmaps/refluxos-logo.png").convert_alpha()
+        except (pygame.error, OSError):
+            return None
+        scale = 150.0 / logo.get_height()
+        logo = pygame.transform.smoothscale(logo, (int(logo.get_width() * scale), 150))
+        logo.set_alpha(150)
+        return logo
+
+    def wake(self, now):
+        """Note that someone pressed something. True when that only ended the screensaver."""
+        self.last_input = now
+        if self.saver:
+            self.saver = False
+            return True
+        return False
+
+    def idle_tick(self, now):
+        """Start the screensaver or sleep when nobody touched anything. True to redraw."""
+        if self.sleeping or self.launch:
+            self.last_input = now
+            self.saver = False
+            return False
+        if now - self.idle_read > 20:
+            self.idle_read = now
+            self.idle = more.idle_settings()
+        saver, sleep = self.idle
+        quiet = now - self.last_input
+        if sleep and quiet > sleep * 60:
+            self.saver = False
+            self.last_input = now
+            self.start_sleep()
+            return True
+        if saver and quiet > saver * 60:
+            self.saver = True
+        return self.saver
+
+    def take_typed(self):
+        """Text typed on a phone goes into the keyboard that is open. True to redraw."""
+        try:
+            with open(more.TYPED_FILE, encoding="utf-8") as f:
+                text = f.read(300)
+            os.remove(more.TYPED_FILE)
+        except (OSError, ValueError):
+            return False
+        if not getattr(self.panel, "keyboard", False):
+            return False
+        text = "".join(ch for ch in text if ch.isprintable())
+        if self.panel.digits:
+            text = "".join(ch for ch in text if ch.isdigit())
+        self.panel.text += text
+        return bool(text)
+
     def draw(self):
         c = self.canvas
-        if self.sleeping or self.launch:
+        if self.sleeping or self.launch or self.saver:
             if self.sleeping:
                 self.draw_sleep()
+            elif self.saver:
+                self.draw_saver()
             else:
                 self.draw_launch()
             if self.screen.get_size() == (W, H):
@@ -999,6 +1085,20 @@ class Home:
                     c.blit(text, (x, ty))
                     ty += 46
                 ty += 26
+        below = y + len(lines) * step + 18
+        note = getattr(self.panel, "note", None)
+        if note:
+            for part in self.wrap(note, self.f_small, SHEET - 128):
+                c.blit(self.f_small.render(part, True, SOFT), (x, below))
+                below += 34
+            below += 16
+        picture = getattr(self.panel, "picture", None)
+        if picture:
+            room = H - 90 - below
+            if picture.get_height() > room > 120:
+                picture = pygame.transform.scale(picture, (room, room))
+            if picture.get_height() <= room:
+                c.blit(picture, (x, below))
         ui.hint(c, hint, self.f_small, x, H - 54)
 
     def draw_overlay(self, title, sub):
@@ -1142,6 +1242,8 @@ class Home:
                 self.panel = panels.DownloadsPanel(self)
             elif tile.data["panel"] == "friends":
                 self.panel = panels.FriendsPanel(self)
+            elif tile.data["panel"] == "media":
+                self.panel = more.MediaPanel(self)
             elif tile.data["panel"] == "power":
                 self.panel = panels.PowerPanel(self)
             elif tile.data["panel"] == "profile":
@@ -1501,13 +1603,34 @@ class Home:
 
     # ---- streaming apps --------------------------------------------------
 
+    def play_media(self, name, path):
+        """Play one of the user's own files, full screen."""
+        service = {"name": name, "media": path, "mode": "keys"}
+        if not more.player_command(path):
+            # No player program: the streaming apps' browser can play most files.
+            service = {"name": name, "url": "file://" + urllib.parse.quote(path), "mode": "keys"}
+        if self.overlay:
+            # An overlay cannot hold another window, so Steam starts the player.
+            with open(REQUEST_FILE, "w") as f:
+                json.dump(service, f)
+            open(LAUNCH_FLAG, "w").close()
+            subprocess.Popen(["steam", "steam://rungameid/%d" % steamdata.HOME_GAMEID],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.message = ("Opening " + name, time.time() + 30)
+            self.quit_at = time.time() + 4
+        else:
+            self.run_service(service)
+
     def run_service(self, service):
-        if not os.path.isfile(APPIMAGE):
+        media = service.get("media")
+        if not media and not os.path.isfile(APPIMAGE):
             self.message = ("Streaming app is missing", time.time() + 4)
             return
         env = dict(os.environ)
         args = [APPIMAGE, "--no-sandbox"]
-        if service.get("url"):
+        if media:
+            args = more.player_command(media) or ["false"]
+        elif service.get("url"):
             env["APP_URL"] = service["url"]
             if service.get("user_agent"):
                 env["USER_AGENT"] = service["user_agent"]
@@ -1655,6 +1778,8 @@ class Home:
                 elif event.type == B.CONTROLLERDEVICEREMOVED:
                     self.controllers = {}
                     self.open_controllers()
+                elif event.type in (B.CONTROLLERBUTTONDOWN, B.KEYDOWN) and self.wake(now):
+                    pass
                 elif event.type == B.CONTROLLERBUTTONDOWN and not self.overlay:
                     b = event.button
                     if b == B.CONTROLLER_BUTTON_DPAD_LEFT:
@@ -1688,6 +1813,8 @@ class Home:
                         self.back()
             for char in self.read_fifo():
                 dirty = True
+                if char in "udlrabxym" and self.wake(now):
+                    continue
                 if char in "udlr":
                     self.move({"l": -1, "r": 1}.get(char, 0), {"u": -1, "d": 1}.get(char, 0))
                 elif char == "a":
@@ -1712,6 +1839,7 @@ class Home:
                         else:
                             self.move(0, 1 if ly > 0 else -1)
                         self.last_axis_move = now
+                        self.last_input = now
                         dirty = True
                         break
             if self.message and now > self.message[1]:
@@ -1719,6 +1847,8 @@ class Home:
                 dirty = True
             if self.quit_at and now >= self.quit_at:
                 return
+            if self.idle_tick(now) or self.take_typed():
+                dirty = True
             if self.panel is not self.panel_seen:
                 if self.panel is not None and self.panel_seen is None:
                     self.panel_opened = now
@@ -1867,6 +1997,17 @@ def main():
         elif os.environ.get("REFLUXOS_HOME_PANEL") == "limits":
             home.panel = panels.LimitsPanel(home)
             home.panel.fake = True
+        elif os.environ.get("REFLUXOS_HOME_PANEL") in ("system", "storage", "controllers", "idle",
+                                                         "phone", "backup", "media"):
+            kind = os.environ["REFLUXOS_HOME_PANEL"]
+            home.panel = {"system": more.SystemPanel, "storage": more.StoragePanel,
+                          "controllers": more.ControllersPanel, "idle": more.IdlePanel,
+                          "phone": more.PhonePanel, "backup": more.BackupPanel,
+                          "media": more.MediaPanel}[kind](home)
+            home.panel.fake = True
+            home.panel.index = int(os.environ.get("REFLUXOS_HOME_INDEX", "0"))
+        elif os.environ.get("REFLUXOS_HOME_PANEL") == "saver":
+            home.saver = True
         elif os.environ.get("REFLUXOS_HOME_PANEL") == "power":
             home.panel = panels.PowerPanel(home)
         elif os.environ.get("REFLUXOS_HOME_PANEL") == "update":

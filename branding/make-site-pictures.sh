@@ -26,4 +26,7 @@ shot ocean "" Ocean watch
 shot friends friends Reflux games
 shot look look Ember games
 shot library library Reflux games
+shot phone phone Reflux games
+shot storage storage Reflux games
+shot media media Reflux games
 rm -rf "$tmp"

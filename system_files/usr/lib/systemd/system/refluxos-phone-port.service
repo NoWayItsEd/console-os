@@ -1,0 +1,6 @@
+[Unit]
+Description=Let phones on the home network reach the RefluxOS phone remote
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/refluxos/open-phone-port

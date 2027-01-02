@@ -82,6 +82,12 @@ systemctl enable refluxos-home-shortcut.service
 systemctl enable refluxos-update.path
 systemctl enable refluxos-hide-boot-menu.service
 systemctl enable refluxos-steam-port.service
+systemctl --global enable refluxos-phone.service
+systemctl enable refluxos-phone-port.path
+
+# "My media" plays files with mpv, else ffplay, else the streaming apps' browser.
+# This line only records in the build log which of them the image has.
+echo "Media players in the image: $(command -v mpv ffplay | tr '\n' ' ')"
 
 # Smaller updates: tell the tool that splits the image into download pieces
 # (chunkah) which files are RefluxOS's own and change often, so that a change

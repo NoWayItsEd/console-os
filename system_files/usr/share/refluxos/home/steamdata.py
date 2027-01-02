@@ -40,6 +40,7 @@ def library_folders():
 
 
 ART_CACHE = os.path.expanduser("~/.cache/refluxos/art")
+SHOTS_DIR = os.path.expanduser("~/Pictures/Screenshots")      # pictures from the Xbox-button menu
 ART_URLS = ("https://shared.steamstatic.com/store_item_assets/steam/apps/%s/library_600x900.jpg",
             "https://cdn.cloudflare.steamstatic.com/steam/apps/%s/library_600x900.jpg",
             "https://shared.steamstatic.com/store_item_assets/steam/apps/%s/header.jpg")
@@ -406,6 +407,34 @@ def _app_entry(text, appid):
     except RecursionError:
         pass
     return best
+
+
+def game_sizes():
+    """Installed Steam games with the room they take, biggest first."""
+    games = []
+    for text in _manifests():
+        size = _number(text, "SizeOnDisk")
+        appid = text_vdf_value(text, "appid")
+        name = text_vdf_value(text, "name")
+        if appid and name and size > 50e6 and not name.startswith(("Proton", "Steam Linux Runtime", "Steamworks")):
+            games.append({"appid": appid, "name": name, "size": size})
+    return sorted(games, key=lambda g: -g["size"])
+
+
+def screenshot_files():
+    """Pictures taken in games, newest first: Steam's own and the Xbox-button ones."""
+    root = os.path.join(STEAM_ROOT, "userdata")
+    shots = []
+    for ending in ("*.jpg", "*.png"):
+        shots += glob.glob(os.path.join(root, "*", "760", "remote", "*", "screenshots", ending))
+        shots += glob.glob(os.path.join(SHOTS_DIR, ending))
+
+    def when(path):
+        try:
+            return os.path.getmtime(path)
+        except OSError:
+            return 0
+    return sorted(shots, key=when, reverse=True)
 
 
 def game_stats(appid):

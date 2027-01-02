@@ -1,0 +1,30 @@
+#!/usr/bin/bash
+# Takes a picture of the game on screen (without menus or notes over it) and
+# keeps it in ~/Pictures/Screenshots, where Home's Screenshots viewer and the
+# phone remote find it. Started from the Xbox-button menu.
+#
+# gamescope writes /tmp/gamescope.png when this property is set on its root
+# window; 1 means "only the game".
+out="$HOME/Pictures/Screenshots"
+mkdir -p "$out"
+rm -f /tmp/gamescope.png
+sleep 0.4      # lets the menu close first
+say() {
+    /usr/bin/python3 /usr/share/refluxos/home/note.py --corner 3 "$1" >/dev/null 2>&1 &
+}
+if ! xprop -root -f GAMESCOPECTRL_REQUEST_SCREENSHOT 32c -set GAMESCOPECTRL_REQUEST_SCREENSHOT 1; then
+    say "Could not take a picture"
+    exit 1
+fi
+for _ in $(seq 40); do
+    sleep 0.1
+    [ -s /tmp/gamescope.png ] && break
+done
+sleep 0.3      # the file may still be growing
+if [ -s /tmp/gamescope.png ]; then
+    mv /tmp/gamescope.png "$out/RefluxOS $(date '+%Y-%m-%d %H.%M.%S').png"
+    say "Picture saved"
+else
+    say "Could not take a picture"
+    exit 1
+fi

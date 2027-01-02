@@ -1,0 +1,12 @@
+[Unit]
+Description=RefluxOS phone remote (listens only while it is turned on in Settings)
+StartLimitIntervalSec=120
+StartLimitBurst=3
+
+[Service]
+ExecStart=/usr/bin/python3 -B /usr/share/refluxos/home/phone.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

@@ -171,6 +171,7 @@ class SettingsPanel:
         rows.append(("shots", "Screenshots", "View"))
         if len(profiles.accounts()) > 0:
             rows.append(("pins", "Profile PINs", "Open"))
+        rows.append(("system", "System", "Storage, controllers, phone"))
         rows.append(("steam", "More settings", "Open Steam settings"))
         return rows
 
@@ -225,6 +226,9 @@ class SettingsPanel:
             return LimitsPanel(self.home)
         elif kind == "shots":
             return ScreenshotsPanel(self.home)
+        elif kind == "system":
+            import more
+            return more.SystemPanel(self.home)
         elif kind == "steam":
             self.home.open_steam("steam://open/settings")
             return False
@@ -935,23 +939,14 @@ class LimitsPanel(ListPanel):
 # ---- screenshots --------------------------------------------------------------
 
 class ScreenshotsPanel:
-    """Steam's screenshots, newest first, one per screen."""
+    """Pictures taken in games, newest first, one per screen."""
     animated = False
     viewer = True
     title = "Screenshots"
 
     def __init__(self, home):
         self.home = home
-        root = os.path.expanduser("~/.local/share/Steam/userdata")
-        shots = glob.glob(os.path.join(root, "*", "760", "remote", "*", "screenshots", "*.jpg"))
-        shots += glob.glob(os.path.join(root, "*", "760", "remote", "*", "screenshots", "*.png"))
-
-        def when(path):
-            try:
-                return os.path.getmtime(path)
-            except OSError:
-                return 0
-        self.shots = sorted(shots, key=when, reverse=True)
+        self.shots = steamdata.screenshot_files()
         self.index = 0
 
     def current(self):
