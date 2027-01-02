@@ -90,16 +90,16 @@ the filter off, Home runs the old way as a Steam app.
 
 ## Update and settings on Home
 
-The System row has an Update tile, which downloads the newest RefluxOS and then
-offers a restart, and a Settings tile for volume, sound output, Wi-Fi,
+The icons at the bottom of Home (press Menu to jump there) include Update, which downloads the newest RefluxOS and then
+offers a restart, and Settings for volume, sound output, Wi-Fi,
 Bluetooth pairing and profile PINs. The top right corner shows the network and
 the battery of wireless controllers.
 
 ## Game page, downloads and sounds
 
 Press X on a game tile for its page: artwork, play time, last played, size,
-and Play, Open in Steam and Uninstall. The System row has Store, Downloads and
-Friends tiles; Store and Friends open Steam's own screens. Home plays small
+and Play, Open in Steam and Uninstall. The icons at the bottom include Store, Downloads and
+Friends; Store and Friends open Steam's own screens. Home plays small
 menu sounds (Settings, Menu sounds) and shows a note when a download finishes
 or a controller battery is low. The Xbox button menu in a game has Volume
 (left and right on the D-pad) and a frame rate counter. The sounds and the
@@ -109,7 +109,7 @@ startup chime are made by `branding/make-sounds.py`.
 
 Every Steam account that has signed in on the PC (Steam menu, Power, Switch
 account) is a profile. With two or more, RefluxOS asks "Who's playing?" when
-the PC starts, and the System row gets a Switch profile tile. Switching closes
+the PC starts, and the bottom icons get Switch profile. Switching closes
 Steam and starts it again as the other account. A PIN per profile can be set in
 Settings. The PIN keeps family members out of each other's profile; it is not
 strong security.

@@ -39,6 +39,7 @@ ME = os.getuid()
 EV_SYN, EV_KEY, EV_ABS, EV_FF = 0, 1, 3, 0x15
 BTN_SOUTH, BTN_EAST, BTN_MODE = 0x130, 0x131, 0x13C
 BTN_NORTH, BTN_WEST = 0x133, 0x134
+BTN_START = 0x13B       # the Menu button
 ABS_X, ABS_Y, ABS_HAT0X, ABS_HAT0Y = 0, 1, 0x10, 0x11
 KEY_MAX, ABS_MAX = 0x2FF, 0x3F
 EVENT = struct.Struct("llHHi")
@@ -555,6 +556,8 @@ class Service:
                 self.home_send("b")
             elif code in (BTN_NORTH, BTN_WEST):      # X or Y: details of the game in focus
                 self.home_send("x")
+            elif code == BTN_START:                  # Menu: to the icons at the bottom
+                self.home_send("m")
             return
         if kind != EV_ABS or code not in (ABS_X, ABS_Y, ABS_HAT0X, ABS_HAT0Y):
             return

@@ -20,12 +20,15 @@ import re  # noqa: E402
 import subprocess  # noqa: E402
 
 import theme  # noqa: E402
+import ui  # noqa: E402
 
 _colours = theme.current()
 BG, CARD, PURPLE, PINK = _colours["bg"], _colours["card"], _colours["a"], _colours["b"]
 WHITE = (245, 242, 250)
 MUTED = (160, 152, 180)
 IDLE_SECONDS = 20
+ICONS = {"Resume": "play", "Close": "check", "Volume": "volume", "Keyboard": "keyboard", "Back to Home": "home",
+         "Steam menu": "external", "Sleep": "sleep", "Quit game": "close"}
 
 
 def volume(change=None):
@@ -123,7 +126,7 @@ def main():
             pw, row = int(680 * u), int(84 * u)
             ph = int(150 * u) + row * len(items) + int(70 * u)
             panel = pygame.Rect((w - pw) // 2, (h - ph) // 2, pw, ph)
-            pygame.draw.rect(screen, CARD, panel, border_radius=int(28 * u))
+            pygame.draw.rect(screen, ui.lerp(BG, CARD, 0.75), panel, border_radius=int(32 * u))
             x = panel.x + int(40 * u)
             y = panel.y + int(40 * u)
             if logo:
@@ -136,23 +139,22 @@ def main():
             for i, label in enumerate(items):
                 rect = pygame.Rect(panel.x + int(28 * u), y + i * row, pw - int(56 * u), row - int(12 * u))
                 if i == focus:
-                    strip = pygame.Surface((2, 1))
-                    strip.set_at((0, 0), PURPLE)
-                    strip.set_at((1, 0), PINK)
-                    bar = pygame.transform.smoothscale(strip, rect.size).convert_alpha()
-                    mask = pygame.Surface(rect.size, pygame.SRCALPHA)
-                    pygame.draw.rect(mask, (255, 255, 255, 255), mask.get_rect(), border_radius=int(16 * u))
-                    bar.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MIN)
-                    screen.blit(bar, rect)
-                text = f_item.render(label, True, WHITE if i == focus else MUTED)
-                screen.blit(text, (rect.x + int(24 * u), rect.centery - text.get_height() // 2))
+                    screen.blit(ui.bar(rect.size, PURPLE, PINK, int(20 * u)), rect)
+                colour = WHITE if i == focus else ui.SOFT
+                size = int(36 * u)
+                image = ui.icon(ICONS.get(label, "gauge"), size, colour)
+                if image:
+                    screen.blit(image, (rect.x + int(26 * u), rect.centery - size // 2))
+                text = f_item.render(label, True, colour)
+                screen.blit(text, (rect.x + int(86 * u), rect.centery - text.get_height() // 2))
                 if label == "Volume" and level is not None:
                     value = f_item.render("◀  %d%%  ▶" % level if i == focus else "%d%%" % level,
-                                          True, WHITE if i == focus else MUTED)
+                                          True, colour)
                     screen.blit(value, (rect.right - int(24 * u) - value.get_width(),
                                         rect.centery - value.get_height() // 2))
-            hint = f_hint.render("A  Select     B  Close     Hold Xbox button: Steam", True, MUTED)
-            screen.blit(hint, (panel.centerx - hint.get_width() // 2, panel.bottom - int(54 * u)))
+            hint = "A  Select        B  Close        Hold Xbox button: Steam"
+            ui.hint(screen, hint, f_hint, panel.centerx - ui.hint_size(hint, f_hint) // 2,
+                    panel.bottom - int(40 * u))
             pygame.display.flip()
             dirty = False
         if shot:
