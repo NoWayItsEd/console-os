@@ -14,7 +14,11 @@ from panels import KeyboardPanel, LibraryPanel, ListPanel, background
 
 STORE = "https://store.steampowered.com/api/"
 LISTS = [("specials", "On sale"), ("top_sellers", "Popular now"), ("new_releases", "New"),
-         ("wishlist", "Your wishlist")]
+         ("free", "Free to play"), ("wishlist", "Your wishlist")]
+# Steam's full search, 100 games a list (the front page only names about ten each).
+SEARCH = "https://store.steampowered.com/search/results/?json=1&category1=998&count=100&start=0&l=english"
+SEARCHES = {"specials": "&specials=1", "top_sellers": "&filter=topsellers",
+            "new_releases": "&sort_by=Released_DESC&filter=popularnew", "free": "&maxprice=free&filter=topsellers"}
 SIGNS = {"USD": "$", "CAD": "$", "AUD": "$", "EUR": "€", "GBP": "£"}
 
 
@@ -91,6 +95,78 @@ def parse_details(data, appid):
     return str(info.get("name") or ""), text, " ".join(about.split())[:330]
 
 
+def parse_big_search(data):
+    """Games from Steam's search page answer: names, with the number inside the picture's address."""
+    games, seen = [], set()
+    for item in (data.get("items") if isinstance(data, dict) else None) or []:
+        if not isinstance(item, dict):
+            continue
+        found = re.search(r"/apps/(\d+)/", str(item.get("logo") or ""))
+        if found and item.get("name") and found.group(1) not in seen:
+            seen.add(found.group(1))
+            games.append(_game(found.group(1), item["name"], ""))
+    return games
+
+
+def big_list(view):
+    return parse_big_search(fetch(SEARCH + SEARCHES[view]))
+
+
+def parse_prices(data):
+    """{appid: price text} from an "appdetails" answer that was asked for prices only."""
+    prices = {}
+    for appid, entry in (data.items() if isinstance(data, dict) else []):
+        info = entry.get("data") if isinstance(entry, dict) and entry.get("success") else None
+        price = info.get("price_overview") if isinstance(info, dict) else None
+        if isinstance(price, dict):
+            prices[str(appid)] = price_text(price.get("final"), price.get("currency", ""),
+                                            price.get("discount_percent") or 0)
+    return prices
+
+
+def prices_for(appids):
+    """Prices of many games, fifty a question."""
+    prices = {}
+    for start in range(0, len(appids), 50):
+        ids = ",".join(appids[start:start + 50])
+        try:
+            prices.update(parse_prices(fetch(STORE + "appdetails?filters=price_overview&appids=" + ids)))
+        except Exception:
+            break
+    return prices
+
+
+def rated_for_controller(games, progress, still_wanted):
+    """Keep the games Steam rates Verified or Playable, asking several at a time.
+    Ratings are remembered, so a list fills at once the second time."""
+    from concurrent.futures import ThreadPoolExecutor
+    try:
+        with open(steamdata.COMPAT_CACHE, encoding="utf-8") as f:
+            cache = json.load(f)
+    except (OSError, ValueError):
+        cache = {}
+    unknown = [g for g in games if g["appid"] not in cache]
+
+    def good():
+        return [g for g in games if cache.get(g["appid"]) in steamdata.COMPAT_GOOD]
+    progress(good())
+    try:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            for count, (game, rating) in enumerate(zip(unknown, pool.map(
+                    lambda g: steamdata.compat_rating(g["appid"]), unknown)), 1):
+                if rating is not None:
+                    cache[game["appid"]] = rating
+                if not still_wanted():
+                    break
+                if rating in steamdata.COMPAT_GOOD or count % 10 == 0:
+                    progress(good())
+    except RuntimeError:
+        pass
+    if unknown:
+        steamdata._save_json(steamdata.COMPAT_CACHE, cache)
+    return good()
+
+
 def featured():
     return parse_featured(fetch(STORE + "featuredcategories?l=english"))
 
@@ -132,7 +208,8 @@ class StorePanel(LibraryPanel):
         self.view = view
         self.items = []
         self.state = "Loading"
-        self.lists = None           # the answer for On sale, Popular and New, asked once
+        self.lists = None           # Steam's front-page picks, the fallback, asked once
+        self.cache = {}             # view: games already found this visit
         self.load()
 
     @property
@@ -160,9 +237,21 @@ class StorePanel(LibraryPanel):
             self.state = ""
             return
 
+        def wanted():
+            return (self.view, self.query) == (view, query) and self.home.panel is not None
+
         def show(games):
             if (self.view, self.query) == (view, query):
+                # Keep the focus on the same game while the list grows.
+                focused = self.items[self.index]["appid"] if self.index < len(self.items) else None
                 self.items, self.tiles = games, None
+                for i, game in enumerate(games):
+                    if game["appid"] == focused:
+                        self.index = i
+
+        if not query and view in self.cache:
+            self.items, self.state = self.cache[view], ""
+            return
 
         def work():
             try:
@@ -172,9 +261,14 @@ class StorePanel(LibraryPanel):
                     who = [u["id"] for u in panels.profiles.accounts() if u["current"]]
                     games = wishlist(who[0]) if who else []
                 else:
-                    if self.lists is None:
-                        self.lists = featured()
-                    games = self.lists.get(view, [])
+                    try:
+                        games = big_list(view)
+                    except Exception:
+                        games = []
+                    if not games and view != "free":
+                        if self.lists is None:
+                            self.lists = featured()
+                        games = self.lists.get(view, [])
             except Exception:
                 if (self.view, self.query) == (view, query):
                     self.state = "Could not reach the store"
@@ -182,10 +276,18 @@ class StorePanel(LibraryPanel):
             owned = {str(g["appid"]) for g in self.home.every_game}
             games = [g for g in games if g["appid"] not in owned]
             if panels.load_config().get("all_downloads") is not True:
-                games = steamdata.controller_friendly(games, show, sort=False)
+                games = rated_for_controller(games, show, wanted)
+            missing = [g["appid"] for g in games if not g["strip"].strip()]
+            if missing and view != "free":
+                prices = prices_for(missing)
+                games = [dict(g, strip=prices.get(g["appid"], g["strip"])) for g in games]
+            elif view == "free":
+                games = [dict(g, strip="Free") for g in games]
             show(games)
             if (self.view, self.query) == (view, query):
                 self.state = "" if games else "Nothing here for a controller right now"
+                if games and not query:
+                    self.cache[view] = games
         background(work)
 
     def shown(self):
@@ -197,6 +299,11 @@ class StorePanel(LibraryPanel):
             for game in self.items:
                 tile = self.home.game_tile(game)
                 tile.data["strip"] = game["strip"]
+                if not tile.data.get("art"):
+                    try:                    # a cover fetched before is used at once
+                        tile.data["art"] = steamdata.find_art(game["appid"])
+                    except Exception:
+                        pass
                 self.tiles.append(tile)
             self.fetch_art()
         return self.tiles
