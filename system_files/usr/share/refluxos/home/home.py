@@ -222,15 +222,20 @@ class Home:
         self.all_games = found
         self.cover = cover
         games = []
-        # The game played last comes first, even before the favourites.
+        # The game played last comes first, as a big "Continue playing" tile.
         recent = max(found, key=lambda g: g.get("last", 0), default=None)
         if os.environ.get("REFLUXOS_HOME_FAKE") and found:
             recent = found[0]
         elif recent and not recent.get("last"):
             recent = None
         if recent:
-            games.append(self.game_tile(recent))
-            games[0].data["recent"] = True
+            tile = self.game_tile(recent)
+            tile.size = (int(cover[1] * 16 / 9), cover[1])
+            tile.data["wide"] = True
+            samples = os.environ.get("REFLUXOS_HOME_ART")
+            tile.data["art"] = "%s/%s.hero.png" % (samples, recent["appid"]) if samples \
+                else steamdata.find_big_art(recent["appid"], "hero")
+            games.append(tile)
         games += [self.game_tile(g) for g in found if g is not recent][:14]
         games.append(Tile("library", "All games", cover))
         # Steam's own library stays one step away (Settings > More settings, or
@@ -319,7 +324,10 @@ class Home:
         """Download covers Steam has not cached yet; the main loop swaps them in."""
         for tile in [t for _, _, tiles in self.rows for t in tiles]:
             if tile.kind == "game" and not tile.data.get("art"):
-                path = steamdata.download_art(tile.data["appid"])
+                if tile.data.get("wide"):
+                    path = steamdata.download_big_art(tile.data["appid"], "hero")
+                else:
+                    path = steamdata.download_art(tile.data["appid"])
                 if path:
                     self.art_ready.append((tile, path))
 
@@ -393,6 +401,21 @@ class Home:
     def render_tile_picture(self, tile):
         w, h = tile.size
         surf = pygame.Surface((w, h), pygame.SRCALPHA)
+        if tile.kind == "game" and tile.data.get("wide"):
+            surf.blit(gradient((w, h), lerp(CARD, PURPLE, 0.45), CARD), (0, 0))
+            if tile.data.get("art"):
+                try:
+                    surf.blit(ui.cover(pygame.image.load(tile.data["art"]).convert(), (w, h)), (0, 0))
+                except (pygame.error, OSError):
+                    pass
+            deep = int(h * 0.55)
+            shade = pygame.Surface((w, deep), pygame.SRCALPHA)
+            for i in range(deep):
+                shade.fill((8, 6, 16, int(235 * i / deep)), (0, i, w, 1))
+            surf.blit(shade, (0, h - deep))
+            surf.blit(self.f_small.render("CONTINUE PLAYING", True, lerp(PINK, WHITE, 0.45)), (26, h - 100))
+            surf.blit(self.f_tile.render(ui.fit(tile.name, self.f_tile, w - 52), True, WHITE), (26, h - 68))
+            return round_corners(surf, 18)
         if tile.kind == "library":
             surf.blit(gradient((w, h), lerp(CARD, PINK, 0.35), CARD, vertical=True), (0, 0))
             picture = ui.icon("apps", 84)
@@ -582,7 +605,7 @@ class Home:
         if not focused:
             c.blit(tile.surface, (x, y))
             return
-        grow = 1 + 0.06 * self.focus_anim
+        grow = 1 + min(0.06, 16 / w) * self.focus_anim      # wide tiles stay off their neighbours
         nw, nh = int(w * grow), int(h * grow)
         nx, ny = int(x - (nw - w) / 2), int(y - (nh - h) / 2)
         c.blit(ui.glow((w, h), lerp(PURPLE, PINK, 0.4)), (x - 60, y - 60))
@@ -759,12 +782,11 @@ class Home:
         """Name and facts of the tile in focus, above the rows."""
         c = self.canvas
         bottom = 388
-        facts, logo, above = [], None, ""
+        facts, logo = [], None
         if tile.kind == "game":
             page = self.pages.get(self.page_key(tile))
             if page:
                 facts, logo = page["facts"], page["small_logo"]
-            above = "CONTINUE PLAYING" if tile.data.get("recent") else ""
         elif tile.kind == "service":
             facts = ["Hold View + Menu to come back to RefluxOS"]
         elif tile.kind == "library":
@@ -783,8 +805,6 @@ class Home:
             name = self.f_hero.render(ui.fit(tile.name, self.f_hero, 1300), True, WHITE)
             y -= name.get_height()
             c.blit(name, (MARGIN - 3, y))
-        if above and y > 150:
-            c.blit(self.f_small.render(above, True, lerp(PINK, WHITE, 0.45)), (MARGIN, y - 42))
 
     def draw_pill(self, rect, picture, label, focused, a=None, b=None, radius=None, reveal=1.0):
         """A button with an icon. In focus it is filled and shows its label."""
