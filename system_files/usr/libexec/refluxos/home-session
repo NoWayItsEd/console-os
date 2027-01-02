@@ -185,15 +185,18 @@ class PlayTime:
                     break
         return found
 
-    def tick(self, now, playing, procs, env):
+    def tick(self, now, playing, procs, env, app=None):
         step = now - self.last if self.last else 0
         self.last = now
         try:
             who = limits.player()
             if playing and 0 < step < 3:       # longer gaps are sleep, not play
                 self.unsaved += step
+                self.game = app or getattr(self, "game", None)
             if self.unsaved and (now - self.saved_at > 15 or not playing):
                 limits.add_played(who, self.unsaved)
+                if getattr(self, "game", None):
+                    limits.add_stat(who, self.game, self.unsaved)      # for the play stats screen
                 self.unsaved, self.saved_at = 0.0, now
             left = limits.remaining(who)
         except Exception:
@@ -282,7 +285,8 @@ def main():
             playing = game_in_front and watch.app != steamdata.HOME_APPID
         else:
             playing = bool(play_time.games(procs))
-        play_time.tick(now, playing, procs, steam_env(steam[0]))
+        play_time.tick(now, playing, procs, steam_env(steam[0]),
+                       app=str(watch.app) if watch.works and watch.app else None)
         if playing and watch.works and not home_running():
             notifier.deliver_over_game(steam_env(steam[0]))
         if os.path.exists(KICK_FILE):

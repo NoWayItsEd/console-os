@@ -168,6 +168,8 @@ class SettingsPanel:
         rows.append(("apps", "Streaming apps", "Choose"))
         rows.append(("look", "Look", theme.current()["name"]))
         rows.append(("limits", "Play time limits", "Open"))
+        rows.append(("allowed", "Allowed games", "For kids and guests"))
+        rows.append(("stats", "Play stats", "This week"))
         rows.append(("shots", "Screenshots", "View"))
         if len(profiles.accounts()) > 0:
             rows.append(("pins", "Profile PINs", "Open"))
@@ -226,6 +228,19 @@ class SettingsPanel:
             return LimitsPanel(self.home)
         elif kind == "shots":
             return ScreenshotsPanel(self.home)
+        elif kind == "stats":
+            import extras
+            return extras.StatsPanel(self.home)
+        elif kind == "allowed":
+            import extras
+            if profiles.has_pin(limits.PIN_ID):
+                def check_allowed(pin):
+                    if profiles.check_pin(limits.PIN_ID, pin):
+                        return extras.AllowedPanel(self.home)
+                    self.home.toast = ("Wrong PIN", time.time() + 5)
+                return KeyboardPanel(self.home, "PIN for play time limits", self, check_allowed,
+                                     digits=True)
+            return extras.AllowedPanel(self.home)
         elif kind == "system":
             import more
             return more.SystemPanel(self.home)
@@ -1068,7 +1083,7 @@ class GamePanel:
     animated = True
     game_page = True
     ICONS = {"play": "play", "install": "downloads", "favourite": "heart", "achievements": "trophy",
-             "steam": "external", "uninstall": "trash"}
+             "steam": "external", "uninstall": "trash", "more": "apps"}
 
     def __init__(self, home, tile, parent=None):
         self.home = home
@@ -1102,16 +1117,18 @@ class GamePanel:
 
     @property
     def buttons(self):
+        import extras
+        locked = extras.restricted()        # a profile with picked games changes nothing
         if self.missing:
-            return [("install", self.busy or "Install"), ("steam", "Open in Steam")]
+            return [("install", self.busy or "Install")] + ([] if locked else [("steam", "Open in Steam")])
         buttons = [("play", "Play"),
                    ("favourite", "Remove favourite" if self.pinned else "Add to favourites")]
         if self.achievements:
             buttons.append(("achievements", "Achievements"))
-        if not self.shortcut:
-            buttons += [("steam", "Open in Steam"),
-                        ("uninstall", self.busy or ("Press A again to uninstall" if self.sure
-                                                    else "Uninstall"))]
+        buttons.append(("more", "More"))
+        if not self.shortcut and not locked:
+            buttons.append(("uninstall", self.busy or ("Press A again to uninstall" if self.sure
+                                                       else "Uninstall")))
         return buttons
 
     def facts(self):
@@ -1171,6 +1188,9 @@ class GamePanel:
             return True
         if action == "achievements":
             return AchievementsPanel(self.home, self)
+        if action == "more":
+            import extras
+            return extras.GameMorePanel(self.home, self)
         if action == "install":
             # Straight to the default drive. Without the channel, Steam shows its
             # own "where to install" question.
@@ -1226,24 +1246,47 @@ class LibraryPanel:
     def __init__(self, home):
         self.home = home
         self.query = ""
+        self.view = "all"         # all, favourites, hidden, or "c:<collection>"
         self.index = 0
         self.tiles = None
 
     @property
     def title(self):
-        return 'Games matching "%s"' % self.query[:24] if self.query else "All games"
+        if self.query:
+            return 'Games matching "%s"' % self.query[:24]
+        if self.view.startswith("c:"):
+            return self.view[2:]
+        return {"favourites": "Favourites", "hidden": "Hidden games"}.get(self.view, "All games")
 
     @property
     def hint(self):
-        if self.query:
-            return "A  Open        X  Search again        B  Show all games"
-        return "A  Open        X  Search        B  Back"
+        if self.query or self.view != "all":
+            return "A  Open        X  Search, sort, collections        B  Show all games"
+        return "A  Open        X  Search, sort, collections        B  Back"
+
+    def shown(self):
+        """The games of the list that is showing, in the chosen order."""
+        import extras
+        if self.view == "hidden":
+            hidden = extras.hidden_games()
+            games = [g for g in self.home.every_game if str(g["appid"]) in hidden]
+        else:
+            # Installed games first, then the owned ones that can be downloaded.
+            games = extras.sorted_games(self.home.all_games)
+            if not extras.restricted():
+                games += extras.visible(self.home.not_installed)
+            if self.view == "favourites":
+                wanted = favourites()
+                games = [g for g in games if str(g["appid"]) in wanted]
+            elif self.view.startswith("c:"):
+                wanted = extras.collections().get(self.view[2:], [])
+                games = [g for g in games if str(g["appid"]) in wanted]
+        return games
 
     def games(self):
         if self.tiles is None:
             words = self.query.lower().split()
-            # Installed games first, then the owned ones that can be downloaded.
-            games = list(self.home.all_games) + list(self.home.not_installed)
+            games = self.shown()
             self.tiles = [self.home.game_tile(g) for g in games
                           if all(word in g["name"].lower() for word in words)]
             self.seen_missing = len(self.home.not_installed)
@@ -1290,14 +1333,18 @@ class LibraryPanel:
             return True
         return GamePanel(self.home, tiles[self.index], parent=self)
 
-    def extra(self):
+    def search(self):
         def search(text):
             self.query, self.index, self.tiles = text.strip(), 0, None
         return KeyboardPanel(self.home, "Search your games", self, search)
 
+    def extra(self):
+        import extras
+        return extras.LibraryOptionsPanel(self.home, self)
+
     def back(self):
-        if self.query:
-            self.query, self.index, self.tiles = "", 0, None
+        if self.query or self.view != "all":
+            self.query, self.view, self.index, self.tiles = "", "all", 0, None
             return self
         return None
 

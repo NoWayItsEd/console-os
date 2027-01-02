@@ -116,3 +116,34 @@ def describe_left(seconds):
     if minutes < 60:
         return "%d min left today" % minutes
     return "%d h %02d min left today" % (minutes // 60, minutes % 60)
+
+
+# ---- play stats: who played what, per day -------------------------------------
+
+STATS = os.path.expanduser("~/.local/state/refluxos/stats.json")
+
+
+def add_stat(who, appid, seconds):
+    """Remember `seconds` of play of one game today. Days older than 60 are dropped."""
+    data = _load(STATS)
+    days = data.setdefault(who, {})
+    today = time.strftime("%Y-%m-%d")
+    day = days.setdefault(today, {})
+    day[str(appid)] = day.get(str(appid), 0) + seconds
+    oldest = time.strftime("%Y-%m-%d", time.localtime(time.time() - 60 * 86400))
+    for name in [d for d in days if d < oldest]:
+        del days[name]
+    _save(STATS, data)
+
+
+def stats(who, days=7):
+    """(seconds per game, seconds per day) over the last `days` days, today included."""
+    data = _load(STATS).get(who, {})
+    games, daily = {}, []
+    for back in range(days - 1, -1, -1):
+        name = time.strftime("%Y-%m-%d", time.localtime(time.time() - back * 86400))
+        day = data.get(name, {}) if isinstance(data.get(name, {}), dict) else {}
+        daily.append((name, sum(day.values())))
+        for appid, seconds in day.items():
+            games[appid] = games.get(appid, 0) + seconds
+    return games, daily

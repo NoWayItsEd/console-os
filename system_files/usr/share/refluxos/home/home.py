@@ -19,6 +19,7 @@ import pygame  # noqa: E402
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import clip  # noqa: E402
+import extras  # noqa: E402
 import focus  # noqa: E402
 import limits  # noqa: E402
 import more  # noqa: E402
@@ -126,6 +127,9 @@ ROW_ICONS = {
     "rumble": "gamepad", "deadzone": "gamepad", "test": "gamepad", "saver": "clock",
     "autosleep": "sleep", "save": "downloads", "restore": "restart", "newcode": "lock",
     "folder": "apps", "video": "play", "song": "music",
+    "stats": "trophy", "allowed": "lock", "news": "check", "stream": "tv", "search": "search",
+    "sort": "sliders", "view": "apps", "collection": "apps", "newcollection": "apps",
+    "hide": "close", "calendar": "calendar", "lock": "lock",
 }
 
 
@@ -231,6 +235,8 @@ class Home:
                 pass
         pinned = self.pinned = panels.favourites()
         found.sort(key=lambda g: g["appid"] not in pinned)      # favourites first, order kept
+        self.every_game = found                 # also the hidden and the not allowed ones
+        found = extras.visible(found)
         self.all_games = found
         self.cover = cover
         games = []
@@ -271,6 +277,8 @@ class Home:
                        about="Get the newest RefluxOS"),
                   Tile("panel", "Power", small, icon="power", panel="power",
                        about="Sleep, restart or shut down")]
+        if extras.restricted():
+            system = system[1:]                 # no store for a profile with picked games
         if len(profiles.accounts()) > 1 or os.environ.get("REFLUXOS_HOME_FAKE"):
             system.insert(5, Tile("panel", "Switch profile", small, icon="profile", panel="profile",
                                   about="Let someone else play"))
@@ -1433,7 +1441,7 @@ class Home:
         count = self.f_label.render("%d game%s" % (len(tiles), "" if len(tiles) == 1 else "s"), True, MUTED)
         c.blit(count, (W - MARGIN - count.get_width(), 66))
         if not tiles:
-            text = self.f_tile.render("No game with that name. Press X to search again.", True, MUTED)
+            text = self.f_tile.render("No games here. Press X for search and other lists.", True, MUTED)
             c.blit(text, ((W - text.get_width()) // 2, H // 2 - 20))
         cols = panel.COLS
         w, h = 220, 330
@@ -2024,6 +2032,20 @@ def main():
                           "media": more.MediaPanel}[kind](home)
             home.panel.fake = True
             home.panel.index = int(os.environ.get("REFLUXOS_HOME_INDEX", "0"))
+        elif os.environ.get("REFLUXOS_HOME_PANEL") in ("stats", "allowed", "news", "stream", "libraryoptions", "gamemore"):
+            kind = os.environ["REFLUXOS_HOME_PANEL"]
+            if kind == "news":
+                extras.NEWS_FILE = os.path.join(HERE, "..", "whats-new.json")
+                home.panel = extras.news_panel(home)
+            elif kind == "stream":
+                home.panel = extras.stream_panel(home)
+            elif kind == "libraryoptions":
+                home.panel = extras.LibraryOptionsPanel(home, panels.LibraryPanel(home))
+            elif kind == "gamemore":
+                home.panel = extras.GameMorePanel(home, panels.GamePanel(home, home.rows[0][2][1]))
+            else:
+                home.panel = {"stats": extras.StatsPanel, "allowed": extras.AllowedPanel}[kind](home)
+                home.panel.fake = True
         elif os.environ.get("REFLUXOS_HOME_PANEL") == "saver":
             home.saver = True
         elif os.environ.get("REFLUXOS_HOME_PANEL") == "power":
@@ -2068,7 +2090,10 @@ def main():
             elif panels.profile_needed():
                 home.panel = panels.ProfilePanel(home, mandatory=True)
             elif panels.welcome_needed():
+                extras.mark_news_seen()
                 home.panel = panels.WelcomePanel(home)
+            elif extras.news_unseen():
+                home.panel = extras.news_panel(home)
             home.run()
     finally:
         try:

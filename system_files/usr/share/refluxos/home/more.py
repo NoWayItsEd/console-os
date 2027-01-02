@@ -50,10 +50,15 @@ class SystemPanel(ListPanel):
                 ("controllers", "Controllers", "Rumble, sticks, pairing"),
                 ("idle", "Screensaver and sleep", "When nobody is playing"),
                 ("phone", "Phone remote", "On" if load_config().get("phone_remote") else "Off"),
-                ("backup", "Backup and restore", "Your Home settings")]
+                ("backup", "Backup and restore", "Your Home settings"),
+                ("stream", "Play on another screen", "Phone, tablet or laptop"),
+                ("news", "What's new", "In this version")]
 
     def select(self):
         kind = self.all_rows()[self.index][0]
+        if kind in ("stream", "news"):
+            import extras
+            return (extras.stream_panel if kind == "stream" else extras.news_panel)(self.home, self)
         return {"storage": StoragePanel, "controllers": ControllersPanel, "idle": IdlePanel,
                 "phone": PhonePanel, "backup": BackupPanel}[kind](self.home)
 
