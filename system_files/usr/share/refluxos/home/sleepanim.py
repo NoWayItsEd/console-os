@@ -15,6 +15,7 @@ import pygame  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import clip  # noqa: E402
 import splash  # noqa: E402
 
 SHEET = "/usr/share/refluxos/animations/sleep-sheet.jpg"
@@ -40,10 +41,21 @@ def main():
     start = time.time()
     clock = pygame.time.Clock()
     asleep = False
-    while time.time() - start < 6:
-        if not asleep and time.time() - start > SECONDS + 0.1:
+    # The full-length animation when ffmpeg can play it, else the short one.
+    full = clip.Clip()
+    if not full.works:
+        full = None
+    over = False
+    while True:
+        passed = time.time() - start
+        if asleep and time.time() - asleep > 5:
+            break               # the clock jumped: the PC slept and is awake again
+        finished = (over or passed > 9) if full else passed > SECONDS + 0.1
+        if not asleep and finished:
             # The animation is over: leave the note for sleep-now and sleep.
-            asleep = True
+            asleep = time.time()
+            if full:
+                full.close()
             try:
                 open(os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/tmp",
                                   "refluxos-sleep-done"), "w").close()
@@ -52,8 +64,16 @@ def main():
             subprocess.Popen(["systemctl", "suspend"])
         pygame.event.pump()
         screen.fill((0, 0, 0))
+        picture = full.frame() if full and not over else None
+        if full:
+            if picture is None:
+                over = True
+            elif (w, h) == picture.get_size():
+                screen.blit(picture, (0, 0))
+            else:
+                pygame.transform.scale(picture, (w, h), screen)
         index = int((time.time() - start) / SECONDS * len(frames)) if frames else 0
-        if frames and index < len(frames):
+        if not full and frames and index < len(frames):
             frame = frames[index]
             screen.blit(frame, ((w - frame.get_width()) // 2, (h - frame.get_height()) // 2))
         pygame.display.flip()

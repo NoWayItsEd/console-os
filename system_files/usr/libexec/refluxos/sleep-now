@@ -1,7 +1,7 @@
 #!/bin/bash
 # Plays the RefluxOS sleep animation on top of everything, then sleeps.
 # Whoever plays the animation also puts the PC to sleep when it has finished,
-# and leaves a note. Without a note after a few seconds, sleep from here.
+# and leaves a note. Without a note after twelve seconds, sleep from here.
 RUNTIME="${XDG_RUNTIME_DIR:-/tmp}"
 NOTE="${RUNTIME}/refluxos-sleep-done"
 rm -f "${NOTE}"
@@ -13,7 +13,8 @@ if [[ -n "${HOME_PID}" ]] && grep -qa "home.py" "/proc/${HOME_PID}/cmdline" 2>/d
 else
     /usr/bin/python3 /usr/share/refluxos/home/sleepanim.py &
 fi
-for _ in $(seq 1 50); do
+# The full animation runs a little over four seconds; allow for a slow start.
+for _ in $(seq 1 120); do
     [[ -e "${NOTE}" ]] && exit 0
     sleep 0.1
 done

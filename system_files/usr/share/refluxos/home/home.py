@@ -18,6 +18,7 @@ import pygame  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import clip  # noqa: E402
 import focus  # noqa: E402
 import limits  # noqa: E402
 import more  # noqa: E402
@@ -1475,12 +1476,23 @@ class Home:
                 pass
         self.panel = None
         self.dialog = None
-        self.sleeping = {"since": time.time(), "asleep": False}
+        # The full-length animation when ffmpeg can play it, else the short one.
+        full = clip.Clip()
+        self.sleeping = {"since": time.time(), "asleep": False, "clip": full if full.works else None,
+                         "over": False}
 
     def draw_sleep(self):
         c = self.canvas
         c.fill((0, 0, 0))
         passed = time.time() - self.sleeping["since"]
+        full = self.sleeping["clip"]
+        if full is not None:
+            picture = None if self.sleeping["over"] else full.frame()
+            if picture is None:
+                self.sleeping["over"] = True
+            else:
+                c.blit(picture, (0, 0))
+            return
         frames = self.sleep_frames or []
         index = int(passed * len(frames))
         if index < len(frames):
@@ -1489,15 +1501,21 @@ class Home:
     def sleep_tick(self, now):
         """Sleeps once the animation is over; back to Home after waking up."""
         passed = now - self.sleeping["since"]
-        if not self.sleeping["asleep"] and passed > 1.1:
-            self.sleeping["asleep"] = True
+        if self.sleeping["clip"] is not None:
+            finished = self.sleeping["over"] or passed > 9       # 9 s: in case the clip hangs
+        else:
+            finished = passed > 1.1
+        if not self.sleeping["asleep"] and finished:
+            self.sleeping["asleep"] = now
+            if self.sleeping["clip"] is not None:
+                self.sleeping["clip"].close()
             try:
                 open(os.path.join(RUNTIME, "refluxos-sleep-done"), "w").close()
             except OSError:
                 pass
             subprocess.Popen(["systemctl", "suspend"])
         # The clock jumps ahead while the PC sleeps, so this is just after waking.
-        if passed > 6:
+        if self.sleeping["asleep"] and now - self.sleeping["asleep"] > 5:
             self.sleeping = None
 
     def start_launch_screen(self, tile):
