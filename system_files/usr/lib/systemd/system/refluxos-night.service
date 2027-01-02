@@ -1,0 +1,8 @@
+[Unit]
+Description=RefluxOS automatic update
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/refluxos/night-update
+TimeoutStartSec=2h

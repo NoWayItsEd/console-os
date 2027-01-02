@@ -1,0 +1,6 @@
+[Unit]
+Description=Set the time of RefluxOS automatic updates
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/refluxos/set-night-update

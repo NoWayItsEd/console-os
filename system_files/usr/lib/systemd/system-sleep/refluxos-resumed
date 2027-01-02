@@ -1,0 +1,7 @@
+#!/usr/bin/bash
+# Notes when the PC woke up, so the automatic update can tell whether it was
+# the one that woke it (see /usr/libexec/refluxos/night-update).
+if [[ "$1" == "post" ]]; then
+    mkdir -p /run/refluxos
+    touch /run/refluxos/resumed-at
+fi

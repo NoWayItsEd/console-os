@@ -1,0 +1,10 @@
+[Unit]
+Description=RefluxOS automatic updates at the time picked in Home
+
+[Timer]
+# The time comes from a drop-in written by set-night-update.
+WakeSystem=true
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

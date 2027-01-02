@@ -25,6 +25,7 @@ import sys
 import time
 
 sys.path.insert(0, "/usr/share/refluxos/home")
+import picture as picture_settings
 import steamdata
 
 FLAG = os.path.expanduser("~/.config/refluxos/guide-button-off")   # on unless this exists
@@ -346,6 +347,26 @@ def game_reapers(procs):
             if name == "reaper" and "SteamLaunch" in cmd and tag not in cmd]
 
 
+def running_appid(procs):
+    """Steam's number of the game that runs now, or None."""
+    for _, _, name, cmd in procs:
+        if name == "reaper" and "SteamLaunch" in cmd and "AppId=%d" % steamdata.HOME_APPID not in cmd:
+            for word in cmd.split():
+                if word.startswith("AppId=") and word[6:].isdigit():
+                    return word[6:]
+    return None
+
+
+def picture(*args):
+    """Ask picture.py (per-game frame limit and sharpening); its answer, or ""."""
+    try:
+        return subprocess.run(["/usr/bin/python3", "-B", "/usr/share/refluxos/home/picture.py"] + list(args),
+                              capture_output=True, text=True, timeout=8, env=steam_env(processes())
+                              ).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
 def quit_game(procs):
     children = {}
     for pid, ppid, _, _ in procs:
@@ -429,9 +450,14 @@ class Service:
             items = [("Close", "resume"), ("Steam menu", "steam"), ("Sleep", "sleep")]
         elif game_reapers(procs):
             fps = "Hide frame rate" if os.path.exists(FPS_FLAG) else "Show frame rate"
-            items = [("Resume", "resume"), ("Volume", "volume"), ("Take a picture", "shot"), (fps, "fps"),
-                     ("Keyboard", "keyboard"), ("Quit game", "quit"), ("Steam menu", "steam"),
-                     ("Sleep", "sleep")]
+            items = [("Resume", "resume"), ("Volume", "volume"), ("Take a picture", "shot"), (fps, "fps")]
+            appid = running_appid(procs)
+            if appid:
+                # Remembered per game; choosing one switches to its next value.
+                items += [(picture_settings.label("fps", appid), "limit"),
+                          (picture_settings.label("sharp", appid), "sharp")]
+            items += [("Keyboard", "keyboard"), ("Quit game", "quit"), ("Steam menu", "steam"),
+                      ("Sleep", "sleep")]
         else:
             # On Steam's own screens: go straight back to RefluxOS Home,
             # whatever was keeping it away.
@@ -520,6 +546,14 @@ class Service:
             subprocess.Popen(["/usr/libexec/refluxos/sleep-now"], env=steam_env(procs))
         elif action == "fps":
             self.toggle_fps(steam_env(procs))
+        elif action in ("limit", "sharp"):
+            appid = running_appid(procs)
+            if appid:
+                now = picture("next", "fps" if action == "limit" else "sharp", appid)
+                if now:
+                    subprocess.Popen(["/usr/bin/python3", "/usr/share/refluxos/home/note.py", "--corner",
+                                      "3", now], env=steam_env(procs),
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         elif action == "shot":
             subprocess.Popen(["/usr/libexec/refluxos/take-screenshot"], env=steam_env(procs),
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

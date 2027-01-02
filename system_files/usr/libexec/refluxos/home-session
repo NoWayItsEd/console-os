@@ -279,6 +279,14 @@ def main():
                     env=steam_env(steam[0]), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             except OSError:
                 cover = None
+        if game_in_front and not game_was_in_front and watch.app and watch.app != steamdata.HOME_APPID:
+            # A game came to the front: give gamescope the picture settings kept for it.
+            try:
+                subprocess.Popen(["/usr/bin/python3", "-B", "/usr/share/refluxos/home/picture.py",
+                                  "apply", str(watch.app)], env=steam_env(steam[0]),
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except OSError:
+                pass
         game_was_in_front = game_in_front
         notifier.look(now)
         if watch.works:

@@ -1,0 +1,12 @@
+[Unit]
+Description=Back to sleep after the restart of an automatic RefluxOS update
+ConditionPathExists=/var/lib/refluxos/sleep-after-restart
+After=display-manager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/refluxos/night-update --after-restart
+TimeoutStartSec=2h
+
+[Install]
+WantedBy=multi-user.target

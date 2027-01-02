@@ -1,0 +1,103 @@
+#!/usr/bin/python3
+"""Automatic updates, started by refluxos-night.timer at the time picked in Home.
+
+If the PC was asleep, the timer woke it: fetch the RefluxOS update, give Steam
+time to update games, then go back to sleep. A new RefluxOS version needs a
+restart to take effect, so when nothing is running the PC restarts first and
+`night-update --after-restart` puts it back to sleep.
+
+It never restarts or sleeps a PC that someone is using: a running game or a
+button pressed on Home since the start stops that part.
+"""
+import glob
+import os
+import subprocess
+import sys
+import time
+
+RUN = "/run/refluxos"
+RESUMED = RUN + "/resumed-at"           # touched by the system-sleep hook on wake-up
+LAST_INPUT = RUN + "/last-input"        # touched by Home when a button is pressed
+FLAG = "/var/lib/refluxos/sleep-after-restart"
+STATUS = RUN + "/update-status"
+
+
+def mtime(path):
+    try:
+        return os.path.getmtime(path)
+    except OSError:
+        return 0
+
+
+def game_running():
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit():
+            continue
+        try:
+            with open("/proc/%s/cmdline" % pid, "rb") as f:
+                cmd = f.read().replace(b"\0", b" ")
+        except OSError:
+            continue
+        if b"SteamLaunch" in cmd and b"AppId=" in cmd and b"reaper" in cmd:
+            return True
+    return False
+
+
+def downloading():
+    """True while Steam has a game download or update in progress."""
+    for folder in glob.glob("/home/*/.local/share/Steam/steamapps/downloading/*") + \
+            glob.glob("/var/home/*/.local/share/Steam/steamapps/downloading/*"):
+        if os.path.isdir(folder):
+            return True
+    return False
+
+
+def someone_there(since):
+    return game_running() or mtime(LAST_INPUT) > since
+
+
+def wait_for_games(since, first_wait, longest):
+    """Give Steam `first_wait` seconds to start updating, then wait while it downloads."""
+    end = time.time() + longest
+    time.sleep(first_wait)
+    quiet = 0
+    while time.time() < end and quiet < 3 and not someone_there(since):
+        quiet = 0 if downloading() else quiet + 1
+        time.sleep(30)
+
+
+def main():
+    start = time.time()
+    if "--after-restart" in sys.argv:
+        try:
+            os.remove(FLAG)
+        except OSError:
+            return
+        wait_for_games(start, 180, 45 * 60)
+        if not someone_there(start):
+            subprocess.call(["systemctl", "suspend"])
+        return
+    woke = start - mtime(RESUMED) < 180        # asleep until this timer rang
+    if woke:
+        time.sleep(45)                          # the network needs a moment after waking
+    subprocess.call(["/usr/libexec/refluxos/system-update"])
+    if not woke:
+        return                                  # the PC was on: someone decides the rest
+    wait_for_games(start, 120, 45 * 60)
+    if someone_there(start):
+        return
+    try:
+        with open(STATUS) as f:
+            staged = f.read().strip() == "ready"
+    except OSError:
+        staged = False
+    if staged:
+        os.makedirs(os.path.dirname(FLAG), exist_ok=True)
+        open(FLAG, "w").close()
+        subprocess.call(["systemctl", "reboot"])
+    else:
+        subprocess.call(["systemctl", "suspend"])
+
+
+if __name__ == "__main__":
+    main()

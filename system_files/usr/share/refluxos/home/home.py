@@ -129,7 +129,7 @@ ROW_ICONS = {
     "folder": "apps", "video": "play", "song": "music",
     "stats": "trophy", "allowed": "lock", "news": "check", "stream": "tv", "search": "search",
     "sort": "sliders", "view": "apps", "collection": "apps", "newcollection": "apps",
-    "hide": "close", "calendar": "calendar", "lock": "lock",
+    "hide": "close", "calendar": "calendar", "lock": "lock", "night": "update",
 }
 
 
@@ -197,6 +197,7 @@ class Home:
         self.fifo = None
         self.last_input = time.time()
         self.saver = False        # the screensaver is showing
+        self.input_noted = 0
         self.idle = more.idle_settings()
         self.idle_read = 0
         self.leave_app = False   # set by SIGUSR1 (Back to Home in the Xbox-button menu)
@@ -515,6 +516,14 @@ class Home:
     def wake(self, now):
         """Note that someone pressed something. True when that only ended the screensaver."""
         self.last_input = now
+        if now - self.input_noted > 20:
+            # Tells the automatic update that someone is here (it then leaves the PC alone).
+            self.input_noted = now
+            try:
+                with open("/run/refluxos/last-input", "w"):
+                    pass
+            except OSError:
+                pass
         if self.saver:
             self.saver = False
             return True

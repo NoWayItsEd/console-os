@@ -11,7 +11,7 @@ cp -avf "/ctx/system_files"/. /
 # The copies keep the date of the moment GitHub fetched the repository, which
 # differs on every build. Mark them as new so the fixed date at the end applies.
 (cd /ctx/system_files && find . -mindepth 1 -print0) | (cd / && xargs -0 touch --no-dereference)
-chmod 0755 /usr/libexec/refluxos/* /usr/bin/refluxos-power-button /usr/bin/refluxos-guide-button
+chmod 0755 /usr/lib/systemd/system-sleep/refluxos-resumed /usr/libexec/refluxos/* /usr/bin/refluxos-power-button /usr/bin/refluxos-guide-button
 
 # The name shown in system information, the boot menu and on the network.
 # NAME and ID stay as they are, because Bazzite's own tools look for them.
@@ -84,6 +84,8 @@ systemctl enable refluxos-hide-boot-menu.service
 systemctl enable refluxos-steam-port.service
 systemctl --global enable refluxos-phone.service
 systemctl enable refluxos-phone-port.path
+systemctl enable refluxos-night-set.path
+systemctl enable refluxos-night-after.service
 
 # "My media" plays files with mpv, else ffplay, else the streaming apps' browser.
 # This line only records in the build log which of them the image has.

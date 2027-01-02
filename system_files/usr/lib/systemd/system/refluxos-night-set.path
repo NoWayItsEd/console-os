@@ -1,0 +1,9 @@
+[Unit]
+Description=Change the time of RefluxOS automatic updates when Home asks
+
+[Path]
+PathExists=/run/refluxos/night-request
+Unit=refluxos-night-set.service
+
+[Install]
+WantedBy=multi-user.target

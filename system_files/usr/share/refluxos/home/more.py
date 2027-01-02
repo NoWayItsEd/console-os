@@ -41,12 +41,35 @@ def cycle(values, current, step):
 
 # ---- the "System" list in Settings ------------------------------------------------
 
+NIGHT = [None, "02:00", "04:00", "06:00", "10:00", "14:00"]
+
+
+def night_text(value):
+    return "At %d:00, also from sleep" % int(value[:2]) if value in NIGHT and value else "Off"
+
+
+def set_night(value):
+    """Keep the choice and ask the system (as root) to set its alarm clock."""
+    save_config(night_update=value)
+    try:
+        with open("/run/refluxos/night-request", "w") as f:
+            f.write(value or "off")
+    except OSError:
+        pass
+
+
 class SystemPanel(ListPanel):
     name = "System"
     hint = "A  Open        B  Back"
 
+    def move(self, dx, dy):
+        super().move(dx, dy)
+        if dx and self.all_rows()[self.index][0] == "night":
+            set_night(cycle(NIGHT, load_config().get("night_update"), 1 if dx > 0 else -1))
+
     def all_rows(self):
-        return [("storage", "Storage", "See what takes the space"),
+        return [("night", "Automatic updates", "◀  %s  ▶" % night_text(load_config().get("night_update"))),
+                ("storage", "Storage", "See what takes the space"),
                 ("controllers", "Controllers", "Rumble, sticks, pairing"),
                 ("idle", "Screensaver and sleep", "When nobody is playing"),
                 ("phone", "Phone remote", "On" if load_config().get("phone_remote") else "Off"),
@@ -56,6 +79,9 @@ class SystemPanel(ListPanel):
 
     def select(self):
         kind = self.all_rows()[self.index][0]
+        if kind == "night":
+            set_night(cycle(NIGHT, load_config().get("night_update"), 1))
+            return True
         if kind in ("stream", "news"):
             import extras
             return (extras.stream_panel if kind == "stream" else extras.news_panel)(self.home, self)
