@@ -74,6 +74,7 @@ class SystemPanel(ListPanel):
                 ("idle", "Screensaver and sleep", "When nobody is playing"),
                 ("phone", "Phone remote", "On" if load_config().get("phone_remote") else "Off"),
                 ("backup", "Backup and restore", "Your Home settings"),
+                ("retro", "Retro games", retro_state()[1]),
                 ("stream", "Play on another screen", "Phone, tablet or laptop"),
                 ("news", "What's new", "In this version")]
 
@@ -82,6 +83,8 @@ class SystemPanel(ListPanel):
         if kind == "night":
             set_night(cycle(NIGHT, load_config().get("night_update"), 1))
             return True
+        if kind == "retro":
+            return RetroPanel(self.home)
         if kind in ("stream", "news"):
             import extras
             return (extras.stream_panel if kind == "stream" else extras.news_panel)(self.home, self)
@@ -97,6 +100,79 @@ class SubPanel(ListPanel):
         kinds = [row[0] for row in panel.all_rows()]
         panel.index = kinds.index(self.kind) if self.kind in kinds else 0
         return panel
+
+
+# ---- retro games ------------------------------------------------------------------
+
+RETRO_LOG = os.path.join(RUNTIME, "refluxos-retro.log")
+_retro_job = {"proc": None}
+
+
+def retro_state():
+    """(state, short text): none, installing, restart (tile comes at the next start) or ready."""
+    job = _retro_job["proc"]
+    if job is not None and job.poll() is None:
+        return "installing", "Downloading"
+    if not steamdata.retro_installed():
+        failed = job is not None and job.returncode
+        return "none", "Did not work, try again" if failed else "Not set up"
+    names = [g["name"] for g in steamdata.shortcut_games()]
+    if steamdata.RETRO_NAME in names:
+        return "ready", "On Home"
+    return "restart", "Restart to finish"
+
+
+def retro_install():
+    """Download the emulator collection (RetroDECK, from Flathub) in the background."""
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    open(steamdata.RETRO_FLAG, "w").close()
+    script = ("flatpak remote-add --user --if-not-exists flathub "
+              "https://dl.flathub.org/repo/flathub.flatpakrepo && "
+              "flatpak install --user -y --noninteractive flathub " + steamdata.RETRO_APP)
+    try:
+        with open(RETRO_LOG, "w") as log:
+            _retro_job["proc"] = subprocess.Popen(["/usr/bin/bash", "-c", script], stdout=log,
+                                                  stderr=subprocess.STDOUT, start_new_session=True)
+    except OSError:
+        _retro_job["proc"] = None
+
+
+class RetroPanel(SubPanel):
+    name = "Retro games"
+    kind = "retro"
+    hint = "A  Choose        B  Back"
+    fake = False
+
+    def state(self):
+        return ("none", "Not set up") if self.fake else retro_state()
+
+    def all_rows(self):
+        state, text = self.state()
+        if state == "none":
+            return [("save", "Set up retro games", "About 2 GB to download")]
+        if state == "installing":
+            return [("wait", "Downloading the emulators", "This takes a while")]
+        if state == "restart":
+            return [("reboot", "Restart to finish", "")]
+        return [("check", "Ready", "Open Retro games on Home")]
+
+    @property
+    def note(self):
+        state = self.state()[0]
+        if state in ("none", "installing"):
+            return ("This adds RetroDECK, a collection of emulators for older consoles, as a tile "
+                    "called Retro games. It brings no games: you add files of games you own.")
+        return ("Put the files of games you own in the folder retrodeck/roms, one folder per "
+                "console, from the desktop or from another computer. They show up with artwork "
+                "inside Retro games.")
+
+    def select(self):
+        state = self.state()[0]
+        if state == "none" and not self.fake:
+            retro_install()
+        elif state == "restart":
+            self.home.power("reboot", "Restart")
+        return True
 
 
 # ---- storage ----------------------------------------------------------------------

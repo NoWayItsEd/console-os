@@ -129,7 +129,8 @@ ROW_ICONS = {
     "folder": "apps", "video": "play", "song": "music",
     "stats": "trophy", "allowed": "lock", "news": "check", "stream": "tv", "search": "search",
     "sort": "sliders", "view": "apps", "collection": "apps", "newcollection": "apps",
-    "hide": "close", "calendar": "calendar", "lock": "lock", "night": "update",
+    "hide": "close", "calendar": "calendar", "lock": "lock", "night": "update", "store": "store",
+    "retro": "gamepad", "check": "check", "wait": "clock",
 }
 
 
@@ -264,7 +265,7 @@ class Home:
         wide = (300, 169) if layout == "watch" else (231, 130)
         watch = [Tile("service", s["name"], wide, service=s) for s in load_services()]
         small = (DOCK, DOCK)
-        system = [Tile("steamlink", "Store", small, icon="store", url="steam://store",
+        system = [Tile("panel", "Store", small, icon="store", panel="store",
                        about="Find new games"),
                   Tile("panel", "Downloads", small, icon="downloads", panel="downloads",
                        about="Games being downloaded or updated"),
@@ -408,7 +409,7 @@ class Home:
             shade = pygame.Surface((w, h), pygame.SRCALPHA)
             shade.fill((8, 6, 16, 120))
             surf.blit(shade, (0, 0))
-            label = self.f_small.render("Not installed", True, WHITE)
+            label = self.f_small.render(tile.data.get("strip") or "Not installed", True, WHITE)
             strip = pygame.Surface((w, 44), pygame.SRCALPHA)
             strip.fill((8, 6, 16, 215))
             surf.blit(strip, (0, h - 44))
@@ -1260,6 +1261,9 @@ class Home:
                 self.panel = panels.DownloadsPanel(self)
             elif tile.data["panel"] == "friends":
                 self.panel = panels.FriendsPanel(self)
+            elif tile.data["panel"] == "store":
+                import store
+                self.panel = store.StorePanel(self)
             elif tile.data["panel"] == "media":
                 self.panel = more.MediaPanel(self)
             elif tile.data["panel"] == "power":
@@ -2033,12 +2037,12 @@ def main():
             home.panel = panels.LimitsPanel(home)
             home.panel.fake = True
         elif os.environ.get("REFLUXOS_HOME_PANEL") in ("system", "storage", "controllers", "idle",
-                                                         "phone", "backup", "media"):
+                                                         "phone", "backup", "media", "retro"):
             kind = os.environ["REFLUXOS_HOME_PANEL"]
             home.panel = {"system": more.SystemPanel, "storage": more.StoragePanel,
                           "controllers": more.ControllersPanel, "idle": more.IdlePanel,
                           "phone": more.PhonePanel, "backup": more.BackupPanel,
-                          "media": more.MediaPanel}[kind](home)
+                          "media": more.MediaPanel, "retro": more.RetroPanel}[kind](home)
             home.panel.fake = True
             home.panel.index = int(os.environ.get("REFLUXOS_HOME_INDEX", "0"))
         elif os.environ.get("REFLUXOS_HOME_PANEL") in ("stats", "allowed", "news", "stream", "libraryoptions", "gamemore"):
@@ -2055,6 +2059,12 @@ def main():
             else:
                 home.panel = {"stats": extras.StatsPanel, "allowed": extras.AllowedPanel}[kind](home)
                 home.panel.fake = True
+        elif os.environ.get("REFLUXOS_HOME_PANEL") in ("store", "storegame"):
+            import store
+            store.StorePanel.fake = True
+            home.panel = store.StorePanel(home)
+            if os.environ["REFLUXOS_HOME_PANEL"] == "storegame":
+                home.panel = store.StoreGamePanel(home, home.panel.games()[0], home.panel)
         elif os.environ.get("REFLUXOS_HOME_PANEL") == "saver":
             home.saver = True
         elif os.environ.get("REFLUXOS_HOME_PANEL") == "power":

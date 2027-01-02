@@ -29,4 +29,6 @@ shot library library Reflux games
 shot phone phone Reflux games
 shot storage storage Reflux games
 shot media media Reflux games
+shot store store Reflux games
+shot stats stats Reflux games
 rm -rf "$tmp"

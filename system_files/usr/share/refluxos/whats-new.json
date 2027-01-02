@@ -1,13 +1,12 @@
 [
- {"date": "2027-01-02b",
+ {"date": "2027-01-02c",
   "title": "New in this update",
   "items": [
-   "Collections: press X in All games to sort, search and make your own lists",
-   "Hide games you never play, from More on a game's page",
-   "Allowed games: pick what a kid or guest profile can see, in Settings",
-   "Play stats: your week in Settings",
-   "Phone remote, My media, Storage and Controllers, in Settings under System",
-   "Take a picture of your game from the Xbox button menu",
-   "The full sleep animation plays before the PC sleeps"
+   "Store: sales, popular games and your wishlist, on the Store icon",
+   "Collections, sorting and hidden games: press X in All games",
+   "Allowed games for kids, and Play stats, in Settings",
+   "Frame limit and Sharpening per game, in the Xbox button menu",
+   "Automatic updates and Retro games, in Settings under System",
+   "Phone remote, My media and Take a picture"
   ]}
 ]

@@ -352,7 +352,7 @@ def news_panel(home, parent=None):
         save_config(seen_news=entries[0].get("date"))
     lines = [entries[0].get("title", "New in this update")] if entries else ["Nothing new yet"]
     for entry in entries[:1]:
-        lines += ["·  " + str(item) for item in entry["items"][:9]]
+        lines += ["·  " + str(item) for item in entry["items"][:6]]
     return TextPanel(home, "What's new", lines, parent)
 
 

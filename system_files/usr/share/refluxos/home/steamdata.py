@@ -288,6 +288,27 @@ def shortcut_games(user_dirs=None):
     return list(games.values())
 
 
+RETRO_APP = "net.retrodeck.retrodeck"
+RETRO_NAME = "Retro games"
+RETRO_EXE = '"/usr/bin/flatpak"'
+RETRO_FLAG = os.path.expanduser("~/.config/refluxos/retro")      # made by Home when it is set up
+
+
+def retro_installed():
+    return any(os.path.isdir(os.path.join(base, "app", RETRO_APP)) for base in
+               (os.path.expanduser("~/.local/share/flatpak"), "/var/lib/flatpak"))
+
+
+def retro_entry():
+    """The Steam entry that starts the emulators, so they show as a tile on Home
+    and get the controller, the Xbox-button menu and Quit like any game."""
+    entry = [(key, value) for key, value in home_entry()]
+    appid = (zlib.crc32((RETRO_EXE + RETRO_NAME).encode()) | 0x80000000) & 0xFFFFFFFF
+    changes = {"appid": _signed(appid), "AppName": RETRO_NAME, "Exe": RETRO_EXE,
+               "StartDir": '"/usr/bin/"', "LaunchOptions": "run " + RETRO_APP}
+    return [(key, changes.get(key, value)) for key, value in entry]
+
+
 def shortcut_present(user_dir):
     try:
         with open(os.path.join(user_dir, "config", "shortcuts.vdf"), "rb") as f:
@@ -322,6 +343,11 @@ def add_home_shortcut(user_dir):
     if not found:
         shortcuts.append(home_entry())
         changed = True
+    if os.path.exists(RETRO_FLAG) and retro_installed():
+        names = [str(value) for entry in shortcuts for key, value in entry if key.lower() == "appname"]
+        if RETRO_NAME not in names:
+            shortcuts.append(retro_entry())
+            changed = True
     if not changed:
         return False
     body = _dump_map([("shortcuts", [(str(i), s) for i, s in enumerate(shortcuts)])])
@@ -771,7 +797,7 @@ def compat_rating(appid):
         return 0
 
 
-def controller_friendly(games, progress=None):
+def controller_friendly(games, progress=None, sort=True):
     """The games Steam rates Verified or Playable. Ratings are looked up once and
     remembered; `progress` is called with the list so far as answers arrive."""
     import json
@@ -795,7 +821,10 @@ def controller_friendly(games, progress=None):
         asked += 1
         if rating in COMPAT_GOOD:
             good.append(game)
-            good.sort(key=lambda g: g["name"].lower())
+            if sort:
+                good.sort(key=lambda g: g["name"].lower())
+            else:                               # keep the order the games came in
+                good.sort(key=games.index)
             if progress:
                 progress(list(good))
         if asked % 20 == 0:
