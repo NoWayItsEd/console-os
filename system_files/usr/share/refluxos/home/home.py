@@ -25,6 +25,8 @@ import profiles  # noqa: E402
 import steamctl  # noqa: E402
 import steamdata  # noqa: E402
 import theme  # noqa: E402
+import ui  # noqa: E402
+from ui import gradient, lerp, round_corners  # noqa: E402
 
 try:
     from pygame._sdl2 import controller as sdl_controller
@@ -38,8 +40,11 @@ PINK = (238, 86, 196)
 WHITE = (245, 242, 250)
 MUTED = (160, 152, 180)
 CARD = (34, 30, 52)
-
-
+SOFT = ui.SOFT
+MARGIN = 90
+GAP = 20
+DOCK_Y, DOCK = 956, 72          # the row of round icons at the bottom
+SHEET = 880                     # width of the panels that slide in at the right
 
 def apply_theme():
     """Take the colours chosen in Settings > Look."""
@@ -87,30 +92,6 @@ def load_services(everything=False):
     return [s for s in services if s["name"] not in hidden] or services[:1]
 
 
-def lerp(a, b, t):
-    return tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(3))
-
-
-def rounded_mask(size, radius):
-    mask = pygame.Surface(size, pygame.SRCALPHA)
-    pygame.draw.rect(mask, (255, 255, 255, 255), mask.get_rect(), border_radius=radius)
-    return mask
-
-
-def round_corners(surface, radius):
-    out = surface.convert_alpha()
-    out.blit(rounded_mask(out.get_size(), radius), (0, 0), special_flags=pygame.BLEND_RGBA_MIN)
-    return out
-
-
-def gradient(size, left, right, vertical=False):
-    w, h = size
-    strip = pygame.Surface((2, 1) if not vertical else (1, 2))
-    strip.set_at((0, 0), left)
-    strip.set_at((1, 0) if not vertical else (0, 1), right)
-    return pygame.transform.smoothscale(strip, (w, h))
-
-
 def load_logo(name, builtin, size):
     """A tile picture: the user's own from ~/.config/refluxos/logos, or a built-in icon."""
     paths = [os.path.expanduser("~/.config/refluxos/logos/%s.png" % name)]
@@ -126,6 +107,18 @@ def load_logo(name, builtin, size):
             except pygame.error:
                 pass
     return None
+
+
+# The picture in front of each kind of row in the panels.
+ROW_ICONS = {
+    "volume": "volume", "output": "tv", "wifi": "wifi", "bluetooth": "bluetooth", "sounds": "music",
+    "apps": "apps", "look": "palette", "limits": "hourglass", "shots": "camera", "pins": "lock",
+    "pin": "lock", "steam": "sliders", "net": "wifi", "dev": "gamepad", "new": "bluetooth",
+    "scan": "search", "power": "power", "app": "tv", "theme": "palette", "layout": "layout",
+    "background": "image", "default": "image", "picture": "image", "achievement": "trophy",
+    "friend": "profile", "friendslist": "external", "game": "downloads", "limit": "hourglass",
+    "extra": "clock", "suspend": "sleep", "reboot": "restart", "poweroff": "power",
+}
 
 
 class Tile:
@@ -148,17 +141,26 @@ class Home:
         self.f_tile = pygame.font.Font(bold, 34)
         self.f_title = pygame.font.Font(bold, 40)
         self.f_big = pygame.font.Font(bold, 56)
+        self.f_hero = pygame.font.Font(bold, 76)
         apply_theme()
         self.background = self.make_background()
+        self.pages = {}         # artwork, logo, colours and facts per game or app
+        self.page_wanted = None
+        self.page_event = threading.Event()
+        self.shown = (None, None)      # the backdrop on screen and the one before it
+        self.shown_at = 0
         self.logo = None
         try:
             logo = pygame.image.load("/usr/share/pixmaps/refluxos-logo.png").convert_alpha()
-            self.logo = pygame.transform.smoothscale(logo, (72, 72))
+            self.logo = pygame.transform.smoothscale(logo, (60, 60))
         except (pygame.error, FileNotFoundError):
             pass
         self.controllers = {}
         self.rows = []
         self.row = 0
+        self.row_before = 0
+        self.crossing = False    # one backdrop is fading into the next
+        self.page_new = False
         self.cols = [0, 0, 0]
         self.scroll = [0.0, 0.0, 0.0]
         self.focus_anim = 1.0
@@ -191,6 +193,7 @@ class Home:
         self.refresh_soon = None  # when to read the game list again (after an install or uninstall)
         self.build_rows()
         self.art_ready = []
+        threading.Thread(target=self.load_pages, daemon=True).start()
         threading.Thread(target=self.find_not_installed, daemon=True).start()
         threading.Thread(target=self.fetch_missing_art, daemon=True).start()
 
@@ -198,11 +201,14 @@ class Home:
 
     def build_rows(self):
         layout = theme.layout()
-        cover = (280, 420) if layout == "gamesonly" else (220, 330)
+        cover = {"gamesonly": (300, 450), "watch": (170, 255)}.get(layout, (200, 300))
         if os.environ.get("REFLUXOS_HOME_FAKE"):
-            found = [{"appid": str(i), "name": n, "art": None} for i, n in enumerate(
-                ["Rocket League", "Forza Horizon 5", "Hades II", "It Takes Two",
-                 "EA SPORTS FC 26", "Stardew Valley", "Overcooked! 2"])]
+            # Made-up games, with artwork from branding/make-sample-art.py.
+            samples = os.environ.get("REFLUXOS_HOME_ART")
+            found = [{"appid": str(i), "name": n,
+                      "art": "%s/%d.cover.png" % (samples, i) if samples else None} for i, n in enumerate(
+                ["Ember Peaks", "Neon Drift", "Deep Tide", "Starfall",
+                 "Pinewood", "Dune Runner", "Frostline"])]
         else:
             found = steamdata.installed_games()
             try:
@@ -211,23 +217,24 @@ class Home:
                                key=lambda g: (-g.get("last", 0), g["name"].lower()))
             except Exception:
                 pass
-        pinned = panels.favourites()
+        pinned = self.pinned = panels.favourites()
         found.sort(key=lambda g: g["appid"] not in pinned)      # favourites first, order kept
         self.all_games = found
         self.cover = cover
         games = []
-        # The game played last gets a wide "Continue playing" tile of its own.
+        # The game played last comes first, as a big "Continue playing" tile.
         recent = max(found, key=lambda g: g.get("last", 0), default=None)
         if os.environ.get("REFLUXOS_HOME_FAKE") and found:
-            recent = found[2]
+            recent = found[0]
         elif recent and not recent.get("last"):
             recent = None
         if recent:
             tile = self.game_tile(recent)
             tile.size = (int(cover[1] * 16 / 9), cover[1])
             tile.data["wide"] = True
-            tile.data["art"] = steamdata.find_big_art(recent["appid"], "hero") \
-                or os.environ.get("REFLUXOS_HOME_HERO")
+            samples = os.environ.get("REFLUXOS_HOME_ART")
+            tile.data["art"] = "%s/%s.hero.png" % (samples, recent["appid"]) if samples \
+                else steamdata.find_big_art(recent["appid"], "hero")
             games.append(tile)
         games += [self.game_tile(g) for g in found if g is not recent][:14]
         games.append(Tile("library", "All games", cover))
@@ -235,24 +242,30 @@ class Home:
         # "Open in Steam" on a game's page), so Steam's screens show as little as possible.
         if panels.load_config().get("steam_tile") is True:
             games.append(Tile("steam", "Steam Library", cover))
-        watch = [Tile("service", s["name"], (340, 190), service=s) for s in load_services()]
-        small = (280, 110)
-        system = [Tile("power", "Sleep", small, action="suspend"),
-                  Tile("steamlink", "Store", small, url="steam://store"),
-                  Tile("panel", "Downloads", small, panel="downloads"),
-                  Tile("panel", "Friends", small, panel="friends"),
-                  Tile("panel", "Settings", small, panel="settings"),
-                  Tile("panel", "Update", small, panel="update"),
-                  Tile("power", "Restart", small, action="reboot"),
-                  Tile("power", "Shut down", small, action="poweroff")]
+        wide = (300, 169) if layout == "watch" else (231, 130)
+        watch = [Tile("service", s["name"], wide, service=s) for s in load_services()]
+        small = (DOCK, DOCK)
+        system = [Tile("steamlink", "Store", small, icon="store", url="steam://store",
+                       about="Find new games"),
+                  Tile("panel", "Downloads", small, icon="downloads", panel="downloads",
+                       about="Games being downloaded or updated"),
+                  Tile("panel", "Friends", small, icon="friends", panel="friends",
+                       about="See who is online"),
+                  Tile("panel", "Settings", small, icon="settings", panel="settings",
+                       about="Sound, Wi-Fi, controllers, colours and more"),
+                  Tile("panel", "Update", small, icon="update", panel="update",
+                       about="Get the newest RefluxOS"),
+                  Tile("panel", "Power", small, icon="power", panel="power",
+                       about="Sleep, restart or shut down")]
         if len(profiles.accounts()) > 1 or os.environ.get("REFLUXOS_HOME_FAKE"):
-            system.append(Tile("panel", "Switch profile", small, panel="profile"))
+            system.insert(5, Tile("panel", "Switch profile", small, icon="profile", panel="profile",
+                                  about="Let someone else play"))
         if layout == "watch":
-            self.rows = [("Watch", 170, watch), ("Games", 440, games), ("System", 850, system)]
+            self.rows = [("Watch", 430, watch), ("Games", 646, games), ("System", DOCK_Y, system)]
         elif layout == "gamesonly":
-            self.rows = [("Games", 170, games), ("System", 760, system)]
+            self.rows = [("Games", 446, games), ("System", DOCK_Y, system)]
         else:
-            self.rows = [("Games", 170, games), ("Watch", 580, watch), ("System", 850, system)]
+            self.rows = [("Games", 430, games), ("Watch", 778, watch), ("System", DOCK_Y, system)]
         for _, _, tiles in self.rows:
             for tile in tiles:
                 tile.surface = self.render_tile(tile)
@@ -265,7 +278,7 @@ class Home:
     def find_not_installed(self):
         if os.environ.get("REFLUXOS_HOME_FAKE"):
             self.not_installed = [{"appid": str(900 + i), "name": n, "art": None, "missing": True}
-                                  for i, n in enumerate(["Celeste", "Portal 2", "Terraria"])]
+                                  for i, n in enumerate(["Lantern Bay", "Orbit Golf", "Clockwork Kid"])]
             return
         time.sleep(3)          # let Home appear first
         everything = panels.load_config().get("all_downloads") is True
@@ -330,6 +343,7 @@ class Home:
     def make_background(self):
         bg = pygame.Surface((W, H))
         bg.fill(BG)
+        self.own_picture = False
         picture = panels.load_config().get("background")
         if isinstance(picture, str) and os.path.exists(picture):
             # The owner's own picture, filling the screen and dimmed so tiles stay readable.
@@ -342,15 +356,12 @@ class Home:
                 shade = pygame.Surface((W, H), pygame.SRCALPHA)
                 shade.fill((10, 8, 20, 150))
                 bg.blit(shade, (0, 0))
+                self.own_picture = True
                 return bg
             except (pygame.error, OSError):
                 bg.fill(BG)
-        glow = pygame.Surface((W, H), pygame.SRCALPHA)
-        for cx, cy, radius, color in ((250, -80, 900, PURPLE), (1750, 1150, 800, PINK)):
-            for i in range(40):
-                r = int(radius * (1 - i / 40))
-                pygame.draw.circle(glow, color + (3,), (cx, cy), r)
-        bg.blit(glow, (0, 0))
+        ui.radial(bg, (250, -80), 1100, PURPLE, 0.26)
+        ui.radial(bg, (1750, 1150), 950, PINK, 0.20)
         return bg
 
     def wrap(self, text, font, width):
@@ -380,6 +391,11 @@ class Home:
             surf.blit(strip, (0, h - 44))
             surf.blit(label, ((w - label.get_width()) // 2, h - 37))
             surf = round_corners(surf, 18)
+        elif tile.kind == "game" and tile.data["appid"] in self.pinned:
+            heart = ui.icon("heartfull", 24)
+            surf.blit(ui.glass((44, 44), (8, 6, 16), 190, 22), (tile.size[0] - 54, 10))
+            if heart:
+                surf.blit(heart, (tile.size[0] - 44, 21))
         return surf
 
     def render_tile_picture(self, tile):
@@ -389,28 +405,24 @@ class Home:
             surf.blit(gradient((w, h), lerp(CARD, PURPLE, 0.45), CARD), (0, 0))
             if tile.data.get("art"):
                 try:
-                    art = pygame.image.load(tile.data["art"]).convert()
-                    scale = max(w / art.get_width(), h / art.get_height())
-                    art = pygame.transform.smoothscale(
-                        art, (int(art.get_width() * scale) + 1, int(art.get_height() * scale) + 1))
-                    surf.blit(art, ((w - art.get_width()) // 2, (h - art.get_height()) // 2))
+                    surf.blit(ui.cover(pygame.image.load(tile.data["art"]).convert(), (w, h)), (0, 0))
                 except (pygame.error, OSError):
                     pass
-            shade = pygame.Surface((w, 150), pygame.SRCALPHA)
-            for i in range(150):
-                shade.fill((8, 6, 16, int(230 * i / 150)), (0, i, w, 1))
-            surf.blit(shade, (0, h - 150))
-            surf.blit(self.f_small.render("CONTINUE PLAYING", True, lerp(PINK, WHITE, 0.45)), (26, h - 98))
-            surf.blit(self.f_tile.render(tile.name[:30], True, WHITE), (26, h - 66))
+            deep = int(h * 0.55)
+            shade = pygame.Surface((w, deep), pygame.SRCALPHA)
+            for i in range(deep):
+                shade.fill((8, 6, 16, int(235 * i / deep)), (0, i, w, 1))
+            surf.blit(shade, (0, h - deep))
+            surf.blit(self.f_small.render("CONTINUE PLAYING", True, lerp(PINK, WHITE, 0.45)), (26, h - 100))
+            surf.blit(self.f_tile.render(ui.fit(tile.name, self.f_tile, w - 52), True, WHITE), (26, h - 68))
             return round_corners(surf, 18)
         if tile.kind == "library":
             surf.blit(gradient((w, h), lerp(CARD, PINK, 0.35), CARD, vertical=True), (0, 0))
-            for i in range(9):      # a small grid of squares as the picture
-                cell = pygame.Rect(0, 0, 30, 30)
-                cell.center = (w // 2 + (i % 3 - 1) * 42, h // 2 - 40 + (i // 3 - 1) * 42)
-                pygame.draw.rect(surf, WHITE, cell, border_radius=7)
+            picture = ui.icon("apps", 84)
+            if picture:
+                surf.blit(picture, ((w - 84) // 2, h // 2 - 70))
             text = self.f_label.render("All games", True, WHITE)
-            surf.blit(text, ((w - text.get_width()) // 2, h // 2 + 60))
+            surf.blit(text, ((w - text.get_width()) // 2, h // 2 + 34))
             return round_corners(surf, 18)
         if tile.kind == "game" and tile.data.get("art"):
             try:
@@ -440,18 +452,13 @@ class Home:
                 surf.blit(text, ((w - text.get_width()) // 2, y + i * 36))
         elif tile.kind == "service":
             color = tuple(tile.data["service"].get("color", PINK))[:3]
-            surf.blit(gradient((w, h), lerp(CARD, color, 0.55), lerp(CARD, color, 0.12)), (0, 0))
-            pygame.draw.rect(surf, color, (0, h - 8, w, 8))
-            logo = load_logo(tile.name, tile.data["service"].get("logo"), (210, 100))
+            surf.blit(gradient((w, h), lerp(CARD, color, 0.72), lerp(CARD, color, 0.30), vertical=True), (0, 0))
+            logo = load_logo(tile.name, tile.data["service"].get("logo"), (w * 0.62, h * 0.52))
             if logo:
-                surf.blit(logo, ((w - logo.get_width()) // 2, (h - 8 - logo.get_height()) // 2))
+                surf.blit(logo, ((w - logo.get_width()) // 2, (h - logo.get_height()) // 2))
             else:
-                text = self.f_title.render(tile.name, True, WHITE)
-                surf.blit(text, ((w - text.get_width()) // 2, (h - text.get_height()) // 2 - 4))
-        else:
-            surf.fill(CARD)
-            text = self.f_tile.render(tile.name, True, WHITE)
-            surf.blit(text, ((w - text.get_width()) // 2, (h - text.get_height()) // 2))
+                text = self.f_label.render(ui.fit(tile.name, self.f_label, w - 24), True, WHITE)
+                surf.blit(text, ((w - text.get_width()) // 2, (h - text.get_height()) // 2))
         return round_corners(surf, 18)
 
     # ---- drawing ---------------------------------------------------------
@@ -469,37 +476,9 @@ class Home:
                 pygame.transform.smoothscale(c, self.screen.get_size(), self.screen)
             pygame.display.flip()
             return
-        c.blit(self.background, (0, 0))
-        x = 90
-        if self.logo:
-            c.blit(self.logo, (x, 44))
-            x += 92
-        name = self.f_big.render("Reflux", True, WHITE)
-        c.blit(name, (x, 46))
-        c.blit(self.f_big.render("OS", True, PINK), (x + name.get_width(), 46))
-        clock = self.f_title.render(time.strftime("%-I:%M %p"), True, WHITE)
-        c.blit(clock, (W - 90 - clock.get_width(), 56))
-        self.draw_status(W - 90 - clock.get_width() - 40, 56 + clock.get_height() // 2)
-
-        for r, (label, y, tiles) in enumerate(self.rows):
-            active = r == self.row
-            c.blit(self.f_label.render(label, True, WHITE if active else MUTED), (90, y))
-            gap = 28
-            tx = 90 - self.scroll[r]
-            for i, tile in enumerate(tiles):
-                w, h = tile.size
-                if tx + w > -50 and tx < W + 50:
-                    focused = active and i == self.cols[r]
-                    self.draw_tile(tile, tx, y + 48, focused)
-                tx += w + gap
-        for r, (label, y, tiles) in enumerate(self.rows):
-            if r == self.row and tiles[self.cols[r]].kind == "game":
-                tile = tiles[self.cols[r]]
-                text = self.f_small.render(tile.name, True, WHITE)
-                c.blit(text, (W - 90 - text.get_width(), y + 4))
-
-        hint = "A  Play        X  Game details        In an app: hold View + Menu to come back here"
-        c.blit(self.f_small.render(hint, True, MUTED), (90, H - 56))
+        self.draw_backdrop()
+        if not (self.panel and getattr(self.panel, "game_page", False)):
+            self.draw_home()
 
         if self.panel:
             age = time.time() - self.panel_opened
@@ -507,16 +486,22 @@ class Home:
                 # A new panel fades in and rises a little.
                 below = c.copy()
                 self.draw_panel()
+                sheet = not any(getattr(self.panel, kind, False) for kind in
+                                ("profile_picker", "viewer", "game_page", "library", "keyboard"))
                 above = c.copy()
                 c.blit(below, (0, 0))
                 above.set_alpha(int(255 * age / 0.18))
-                c.blit(above, (0, int((1 - age / 0.18) * 28)))
+                away = int((1 - age / 0.18) ** 2 * 90)
+                if sheet:          # slides in from the right edge
+                    c.blit(above, (W - SHEET + away, 0), (W - SHEET, 0, SHEET, H))
+                else:
+                    c.blit(above, (0, 0))
                 self.fading = True
             else:
                 self.draw_panel()
                 self.fading = False
         elif self.dialog:
-            self.draw_overlay(self.dialog[0], "A  Yes          B  No")
+            self.draw_overlay(self.dialog[0], "A  Yes        B  No")
         elif self.message:
             self.draw_overlay(self.message[0], "")
         if self.toast:
@@ -620,24 +605,254 @@ class Home:
         if not focused:
             c.blit(tile.surface, (x, y))
             return
-        grow = 1 + 0.07 * self.focus_anim
+        grow = 1 + min(0.06, 16 / w) * self.focus_anim      # wide tiles stay off their neighbours
         nw, nh = int(w * grow), int(h * grow)
         nx, ny = int(x - (nw - w) / 2), int(y - (nh - h) / 2)
-        border = 6
-        ring = gradient((nw + border * 2, nh + border * 2), PURPLE, PINK)
-        ring = round_corners(ring, 24)
-        c.blit(ring, (nx - border, ny - border))
+        c.blit(ui.glow((w, h), lerp(PURPLE, PINK, 0.4)), (x - 60, y - 60))
         c.blit(pygame.transform.smoothscale(tile.surface, (nw, nh)), (nx, ny))
+        edge = 10       # the frame floats a little outside the picture
+        c.blit(ui.ring((nw + edge * 2, nh + edge * 2), PURPLE, PINK, 28), (nx - edge, ny - edge))
+
+    # ---- artwork behind the screen ---------------------------------------
+
+    def focused_tile(self):
+        return self.rows[self.row][2][self.cols[self.row]]
+
+    def page_key(self, tile):
+        """What the artwork of this tile is kept under, or None when it has none."""
+        if tile.kind == "game":
+            return ("game", tile.data["appid"], BG)
+        if tile.kind == "service":
+            return ("service", tile.name, BG)
+        return None
+
+    def page(self, tile):
+        """Artwork, logo, colours and facts of a tile. None until they are loaded;
+        asking for them starts the loading."""
+        key = self.page_key(tile)
+        if key is None:
+            return None
+        page = self.pages.get(key)
+        if page is None and (self.page_wanted is None or self.page_wanted[0] != key):
+            self.page_wanted = (key, tile)
+            self.page_event.set()
+        return page
+
+    def load_pages(self):
+        """Loads the artwork of the tile in focus, away from the drawing."""
+        while True:
+            self.page_event.wait()
+            self.page_event.clear()
+            time.sleep(0.12)            # skip the tiles that are only passed by
+            wanted = self.page_wanted
+            if wanted is None or wanted[0] in self.pages:
+                continue
+            try:
+                page = self.make_page(*wanted)
+            except Exception as err:
+                print("refluxos-home: no artwork page (%s)" % err, flush=True)
+                page = {"backdrop": None, "logo": None, "small_logo": None, "accent": None, "facts": []}
+            self.store_page(wanted[0], page)
+
+    def store_page(self, key, page):
+        pages = dict(self.pages)
+        pages[key] = page
+        # Each picture takes 8 MB, so only the last few stay.
+        for old in list(pages)[:-4]:
+            del pages[old]
+        self.pages = pages
+        self.page_new = True
+
+    def make_page(self, key, tile):
+        page = {"backdrop": None, "logo": None, "small_logo": None, "accent": None, "facts": []}
+        bg = key[2]
+        if tile.kind == "service":
+            color = tuple(tile.data["service"].get("color", PINK))[:3]
+            picture = pygame.Surface((W, H))
+            picture.fill(bg)
+            ui.radial(picture, (1450, 60), 1150, color, 0.50)
+            page["backdrop"] = picture
+            return page
+        appid = tile.data["appid"]
+        samples = os.environ.get("REFLUXOS_HOME_ART")
+        if os.environ.get("REFLUXOS_HOME_FAKE"):
+            page["facts"] = ["Last played yesterday", "12.5 hours played"]
+        elif not tile.data.get("missing"):
+            if tile.data.get("shortcut"):
+                stats = {"minutes": -1, "last": tile.data.get("last", 0)}
+            else:
+                stats = steamdata.game_stats(appid)
+            page["facts"] = [text for text in (panels.last_played(stats["last"]),
+                                               panels.time_played(stats["minutes"])) if text]
+        for kind in ("hero", "logo"):
+            if os.environ.get("REFLUXOS_HOME_FAKE"):
+                path = "%s/%s.%s.png" % (samples, appid, kind) if samples else None
+            else:
+                path = steamdata.find_big_art(appid, kind) or steamdata.download_big_art(appid, kind)
+            if not path:
+                continue
+            try:
+                image = pygame.image.load(path)
+            except (pygame.error, OSError):
+                continue
+            if kind == "hero":
+                image = image.convert(24)
+                page["accent"] = ui.accent_of(image)
+                page["backdrop"] = ui.backdrop(image, (W, H), bg).convert()
+            else:
+                image = image.convert_alpha()
+                for name, width, height in (("logo", 620, 230), ("small_logo", 440, 150)):
+                    scale = min(width / image.get_width(), height / image.get_height())
+                    page[name] = pygame.transform.smoothscale(
+                        image, (max(1, int(image.get_width() * scale)), max(1, int(image.get_height() * scale))))
+        return page
+
+    def draw_backdrop(self):
+        """The artwork of the tile in focus; a new one fades in over the last."""
+        game_page = self.panel is not None and getattr(self.panel, "game_page", False)
+        tile = self.panel.tile if game_page else self.focused_tile()
+        picture = self.background
+        if self.own_picture and not game_page:
+            pass                        # the owner's own background stays
+        elif self.page_key(tile) is not None:
+            page = self.page(tile)
+            if page is None:
+                picture = self.shown[0] or self.background     # keep the last one while loading
+            else:
+                picture = page["backdrop"] or self.background
+        elif tile.kind not in ("library", "steam"):
+            picture = self.shown[0] or self.background         # the icons keep what was there
+        now = time.time()
+        if picture is not self.shown[0]:
+            self.shown = (picture, self.shown[0])
+            self.shown_at = now if self.shown[1] else 0
+        age = now - self.shown_at
+        before = self.shown[1]
+        if before is not None and age < 0.3:
+            self.canvas.blit(before, (0, 0))
+            picture.set_alpha(int(255 * age / 0.3))
+            self.canvas.blit(picture, (0, 0))
+            picture.set_alpha(None)
+            self.crossing = True
+        else:
+            self.canvas.blit(picture, (0, 0))
+            self.shown = (picture, None)
+            self.crossing = False
+
+    def draw_home(self):
+        c = self.canvas
+        x = MARGIN
+        if self.logo:
+            c.blit(self.logo, (x, 40))
+            x += 76
+        name = self.f_title.render("Reflux", True, WHITE)
+        c.blit(name, (x, 46))
+        c.blit(self.f_title.render("OS", True, PINK), (x + name.get_width(), 46))
+        clock = self.f_title.render(time.strftime("%-I:%M %p"), True, WHITE)
+        c.blit(clock, (W - MARGIN - clock.get_width(), 46))
+        self.draw_status(W - MARGIN - clock.get_width() - 40, 46 + clock.get_height() // 2)
+
+        self.draw_about(self.focused_tile())
+        for r, (label, y, tiles) in enumerate(self.rows):
+            if label == "System":
+                self.draw_dock(tiles, y, r == self.row)
+                continue
+            active = r == self.row
+            tx = MARGIN - self.scroll[r]
+            late = None
+            for i, tile in enumerate(tiles):
+                w, h = tile.size
+                if tx + w > -50 and tx < W + 50:
+                    if active and i == self.cols[r]:
+                        late = (tile, tx, y)        # on top of its neighbours
+                    else:
+                        self.draw_tile(tile, tx, y, False)
+                tx += w + GAP
+            if late:
+                self.draw_tile(late[0], late[1], late[2], True)
+        help_text = {"game": "A  Play        X  Details", "service": "A  Watch"}.get(
+            self.focused_tile().kind, "A  Open")
+        if self.focused_tile().kind == "game" and self.focused_tile().data.get("missing"):
+            help_text = "X  Details"
+        if self.row != len(self.rows) - 1:
+            help_text += "        M  Menu"
+        ui.hint(c, help_text, self.f_small, W - MARGIN, DOCK_Y + DOCK // 2, right=True)
+
+    def draw_about(self, tile):
+        """Name and facts of the tile in focus, above the rows."""
+        c = self.canvas
+        bottom = 388
+        facts, logo = [], None
+        if tile.kind == "game":
+            page = self.pages.get(self.page_key(tile))
+            if page:
+                facts, logo = page["facts"], page["small_logo"]
+        elif tile.kind == "service":
+            facts = ["Hold View + Menu to come back to RefluxOS"]
+        elif tile.kind == "library":
+            facts = ["%d installed" % len(self.all_games)]
+            if self.not_installed:
+                facts.append("%d more to download" % len(self.not_installed))
+        elif tile.data.get("about"):
+            facts = [tile.data["about"]]
+        line = self.f_label.render("   ·   ".join(facts) or " ", True, SOFT)
+        c.blit(line, (MARGIN, bottom - line.get_height()))
+        y = bottom - line.get_height() - 18
+        if logo:
+            y -= logo.get_height()
+            c.blit(logo, (MARGIN, y))
+        else:
+            name = self.f_hero.render(ui.fit(tile.name, self.f_hero, 1300), True, WHITE)
+            y -= name.get_height()
+            c.blit(name, (MARGIN - 3, y))
+
+    def draw_pill(self, rect, picture, label, focused, a=None, b=None, radius=None, reveal=1.0):
+        """A button with an icon. In focus it is filled and shows its label."""
+        c = self.canvas
+        radius = rect.h // 2 if radius is None else radius
+        a, b = a or PURPLE, b or PINK
+        if focused:
+            c.blit(ui.glow(rect.size, lerp(a, b, 0.5), 48, 130), (rect.x - 48, rect.y - 48))
+            c.blit(ui.bar(rect.size, a, b, radius), rect)
+        else:
+            c.blit(ui.glass(rect.size, lerp(CARD, WHITE, 0.10), 205, radius), rect)
+        size = int(rect.h * 0.46)
+        image = ui.icon(picture, size, WHITE if focused else SOFT)
+        x = rect.x + (rect.h - size) // 2
+        if image:
+            c.blit(image, (x, rect.centery - size // 2))
+        if label and rect.w > rect.h + 30:
+            font = self.f_tile if rect.h > 90 else self.f_label
+            text = font.render(label, True, WHITE if focused else SOFT)
+            clip = c.get_clip()
+            c.set_clip(rect.inflate(-20, 0).clip(clip))
+            c.blit(text, (x + size + int(rect.h * 0.22), rect.centery - text.get_height() // 2))
+            c.set_clip(clip)
+
+    def pill_width(self, high, label, reveal=1.0):
+        font = self.f_tile if high > 90 else self.f_label
+        size = int(high * 0.46)
+        full = (high - size) // 2 + size + int(high * 0.22) + font.size(label)[0] + int(high * 0.42)
+        return int(high + (max(high, full) - high) * reveal)
+
+    def draw_dock(self, tiles, y, active):
+        x = MARGIN
+        for i, tile in enumerate(tiles):
+            focused = active and i == self.cols[len(self.rows) - 1]
+            wide = self.pill_width(DOCK, tile.name, self.focus_anim) if focused else DOCK
+            self.draw_pill(pygame.Rect(x, y, wide, DOCK), tile.data["icon"],
+                           tile.name if focused else "", focused)
+            x += wide + 18
 
     def draw_keyboard(self):
         panel = self.panel
         rows = panel.key_rows()
         box = pygame.Rect(0, 0, 1240, 330 + 92 * len(rows))
         box.center = (W // 2, H // 2)
-        pygame.draw.rect(self.canvas, CARD, box, border_radius=28)
-        self.canvas.blit(self.f_label.render(panel.title, True, MUTED), (box.x + 56, box.y + 36))
+        pygame.draw.rect(self.canvas, lerp(BG, CARD, 0.7), box, border_radius=32)
+        self.canvas.blit(self.f_label.render(panel.title, True, SOFT), (box.x + 56, box.y + 36))
         field = pygame.Rect(box.x + 56, box.y + 96, box.w - 112, 84)
-        pygame.draw.rect(self.canvas, (12, 10, 22), field, border_radius=16)
+        pygame.draw.rect(self.canvas, lerp(BG, (0, 0, 0), 0.35), field, border_radius=18)
         shown = panel.shown() + "|"
         text = self.f_tile.render(shown, True, WHITE)
         self.canvas.blit(text, (field.x + 24, field.centery - text.get_height() // 2))
@@ -652,15 +867,14 @@ class Home:
             for c, key in enumerate(keys):
                 cell = pygame.Rect(x, y + r * 92, widths[c], 78)
                 if r == panel.row and c == panel.col:
-                    self.canvas.blit(round_corners(gradient(cell.size, PURPLE, PINK), 14), cell)
+                    self.canvas.blit(ui.bar(cell.size, PURPLE, PINK, 16), cell)
                 else:
-                    pygame.draw.rect(self.canvas, (44, 38, 70), cell, border_radius=14)
+                    pygame.draw.rect(self.canvas, lerp(CARD, WHITE, 0.08), cell, border_radius=16)
                 label = (self.f_label if len(key) > 1 else self.f_tile).render(key, True, WHITE)
                 self.canvas.blit(label, (cell.centerx - label.get_width() // 2,
                                          cell.centery - label.get_height() // 2))
                 x += widths[c] + 12
-        text = self.f_small.render(panel.hint, True, MUTED)
-        self.canvas.blit(text, (box.x + 56, box.bottom - 56))
+        ui.hint(self.canvas, panel.hint, self.f_small, box.x + 56, box.bottom - 46)
 
     def draw_profiles(self):
         """Who's playing? One round picture and name per Steam account."""
@@ -685,7 +899,7 @@ class Home:
                 except (pygame.error, OSError):
                     face = None
             if face is None:
-                face = gradient((size, size), (58, 44, 110), (120, 50, 120))
+                face = gradient((size, size), lerp(BG, PURPLE, 0.55), lerp(BG, PINK, 0.55))
                 letter = self.f_big.render(user["name"][:1].upper(), True, WHITE)
                 face.blit(letter, (size // 2 - letter.get_width() // 2,
                                    size // 2 - letter.get_height() // 2))
@@ -699,8 +913,8 @@ class Home:
         if panel.note:
             note = self.f_label.render(panel.note, True, (240, 90, 90))
             self.canvas.blit(note, (W // 2 - note.get_width() // 2, 310))
-        hint = self.f_small.render(panel.hint, True, MUTED)
-        self.canvas.blit(hint, (W // 2 - hint.get_width() // 2, H - 120))
+        ui.hint(self.canvas, panel.hint, self.f_small,
+                (W - ui.hint_size(panel.hint, self.f_small)) // 2, H - 104)
 
     def draw_viewer(self):
         """A full-screen picture from the screenshots gallery."""
@@ -742,49 +956,61 @@ class Home:
         if getattr(self.panel, "library", False):
             self.draw_library()
             return
-        shade = pygame.Surface((W, H), pygame.SRCALPHA)
-        shade.fill((8, 6, 16, 225))
-        self.canvas.blit(shade, (0, 0))
-        if getattr(self.panel, "keyboard", False):
+        c = self.canvas
+        keyboard = getattr(self.panel, "keyboard", False)
+        c.blit(ui.glass((W, H), (8, 6, 16), 225 if keyboard else 150, 0), (0, 0))
+        if keyboard:
             self.draw_keyboard()
             return
+        # Everything else is a sheet along the right side, with Home still in view.
         lines, hint = self.panel.lines()
-        step = 84 if len(lines) <= 8 else 70     # long lists get tighter rows
-        box = pygame.Rect(0, 0, 1000, 240 + step * max(len(lines), 2))
-        box.center = (W // 2, H // 2)
-        pygame.draw.rect(self.canvas, CARD, box, border_radius=28)
-        self.canvas.blit(self.f_big.render(self.panel.title, True, WHITE), (box.x + 56, box.y + 44))
-        y = box.y + 150
+        left = W - SHEET
+        pygame.draw.rect(c, lerp(BG, CARD, 0.55), (left, 0, SHEET, H))
+        c.blit(ui.keep(("edge", PURPLE, PINK), lambda: gradient((4, H), PURPLE, PINK, vertical=True)), (left, 0))
+        x = left + 64
+        title = self.panel.title
+        font = self.f_big if self.f_big.size(title)[0] <= SHEET - 128 else self.f_tile
+        text = font.render(ui.fit(title, font, SHEET - 128), True, WHITE)
+        c.blit(text, (x, 98 - text.get_height() // 2))
+        y = 176
+        ty = y + 14
+        step = min(86, (H - y - 100) // max(1, len(lines)))      # long lists get tighter rows
         for i, line in enumerate(lines):
             if isinstance(line, tuple):          # a settings row: (kind, name, value)
-                row = pygame.Rect(box.x + 36, y + i * step, box.w - 72, step - 12)
+                row = pygame.Rect(left + 40, y + i * step, SHEET - 80, step - 10)
                 focused = i == self.panel.focus
                 if focused:
-                    bar = round_corners(gradient(row.size, PURPLE, PINK), 16)
-                    self.canvas.blit(bar, row)
-                name = self.f_tile.render(line[1], True, WHITE if focused else MUTED)
-                value = self.f_label.render(line[2], True, WHITE)
-                self.canvas.blit(name, (row.x + 24, row.centery - name.get_height() // 2))
-                self.canvas.blit(value, (row.right - 24 - value.get_width(),
-                                         row.centery - value.get_height() // 2))
+                    c.blit(ui.bar(row.size, PURPLE, PINK, 20), row)
+                nx = row.x + 28
+                kind = "lock" if line[2] == "Locked" else ROW_ICONS.get(line[0])
+                image = ui.icon(kind, 34, WHITE if focused else MUTED) if kind else None
+                if image:
+                    c.blit(image, (nx, row.centery - 17))
+                    nx += 58
+                value = self.f_small.render(ui.fit(line[2], self.f_small, 400), True, WHITE if focused else SOFT)
+                room = row.right - 28 - nx - (value.get_width() + 24 if line[2] else 0)
+                name = self.f_label.render(ui.fit(line[1].strip(), self.f_label, room), True,
+                                           WHITE if focused else SOFT)
+                c.blit(name, (nx, row.centery - name.get_height() // 2))
+                c.blit(value, (row.right - 28 - value.get_width(), row.centery - value.get_height() // 2))
             else:
-                text = self.f_tile.render(line, True, WHITE if i == 0 else MUTED)
-                self.canvas.blit(text, (box.x + 56, y + i * 64))
-        text = self.f_small.render(hint, True, MUTED)
-        self.canvas.blit(text, (box.x + 56, box.bottom - 62))
+                for part in self.wrap(line, self.f_tile if i == 0 else self.f_label, SHEET - 128):
+                    text = (self.f_tile if i == 0 else self.f_label).render(part, True, WHITE if i == 0 else SOFT)
+                    c.blit(text, (x, ty))
+                    ty += 46
+                ty += 26
+        ui.hint(c, hint, self.f_small, x, H - 54)
 
     def draw_overlay(self, title, sub):
-        shade = pygame.Surface((W, H), pygame.SRCALPHA)
-        shade.fill((8, 6, 16, 215))
-        self.canvas.blit(shade, (0, 0))
+        c = self.canvas
+        c.blit(ui.glass((W, H), (8, 6, 16), 200, 0), (0, 0))
         box = pygame.Rect(0, 0, 820, 300)
         box.center = (W // 2, H // 2)
-        pygame.draw.rect(self.canvas, CARD, box, border_radius=28)
-        text = self.f_big.render(title, True, WHITE)
-        self.canvas.blit(text, (box.centerx - text.get_width() // 2, box.y + (80 if sub else 115)))
+        pygame.draw.rect(c, lerp(BG, CARD, 0.8), box, border_radius=32)
+        text = self.f_big.render(ui.fit(title, self.f_big, box.w - 80), True, WHITE)
+        c.blit(text, (box.centerx - text.get_width() // 2, box.y + (76 if sub else 115)))
         if sub:
-            text = self.f_label.render(sub, True, MUTED)
-            self.canvas.blit(text, (box.centerx - text.get_width() // 2, box.y + 190))
+            ui.hint(c, sub, self.f_label, box.centerx - ui.hint_size(sub, self.f_label) // 2, box.y + 214)
 
     # ---- input -----------------------------------------------------------
 
@@ -820,6 +1046,7 @@ class Home:
         self.sound("move")
         if self.panel:
             self.panel.move(dx, dy)
+            self.focus_anim = 0.0
             return
         if self.dialog:
             return
@@ -830,10 +1057,22 @@ class Home:
             self.cols[self.row] = max(0, min(len(tiles) - 1, self.cols[self.row] + dx))
         self.focus_anim = 0.0
 
+    def to_dock(self):
+        """The Menu button jumps to the icons at the bottom, and back again."""
+        if self.panel or self.dialog or self.launch or self.sleeping:
+            return
+        last = len(self.rows) - 1
+        if self.row == last:
+            self.row = self.row_before
+        else:
+            self.row_before, self.row = self.row, last
+        self.sound("move")
+        self.focus_anim = 0.0
+
     def update_scroll(self):
         moving = False
         for r, (_, _, tiles) in enumerate(self.rows):
-            left = sum(t.size[0] + 28 for t in tiles[:self.cols[r]])
+            left = sum(t.size[0] + GAP for t in tiles[:self.cols[r]])
             width = tiles[self.cols[r]].size[0]
             target = self.scroll[r]
             if left - target < 0:
@@ -903,15 +1142,20 @@ class Home:
                 self.panel = panels.DownloadsPanel(self)
             elif tile.data["panel"] == "friends":
                 self.panel = panels.FriendsPanel(self)
+            elif tile.data["panel"] == "power":
+                self.panel = panels.PowerPanel(self)
             elif tile.data["panel"] == "profile":
                 self.panel = panels.ProfilePanel(self)
             else:
                 self.panel = panels.SettingsPanel(self)
-        elif tile.kind == "power":
-            if tile.data["action"] == "suspend":
-                self.start_sleep()
-            else:
-                self.dialog = (tile.name + "?", tile.data["action"])
+
+    def power(self, action, name):
+        """Sleep at once; ask before a restart or shutdown."""
+        self.panel = None
+        if action == "suspend":
+            self.start_sleep()
+        else:
+            self.dialog = (name + "?", action)
 
     def play(self, tile):
         if tile.data.get("missing"):
@@ -1014,7 +1258,7 @@ class Home:
         text = self.f_label.render(self.toast[0], True, WHITE)
         card = pygame.Rect(0, 0, text.get_width() + 72, 84)
         card.topright = (W - 60, 130)
-        pygame.draw.rect(self.canvas, CARD, card, border_radius=20)
+        pygame.draw.rect(self.canvas, lerp(CARD, WHITE, 0.06), card, border_radius=24)
         self.canvas.blit(round_corners(gradient((8, 52), PURPLE, PINK, vertical=True), 4),
                          (card.x + 18, card.y + 16))
         self.canvas.blit(text, (card.x + 44, card.centery - text.get_height() // 2))
@@ -1022,69 +1266,69 @@ class Home:
     def draw_game_page(self):
         panel = self.panel
         c = self.canvas
-        c.blit(self.background, (0, 0))
-        for kind in ("hero", "logo"):
-            path = panel.art[kind]
-            if path and kind not in panel.loaded:
-                try:
-                    image = pygame.image.load(path)
-                    if kind == "hero":
-                        image = image.convert()
-                        scale = max(W / image.get_width(), H / image.get_height())
-                    else:
-                        image = image.convert_alpha()
-                        scale = min(620 / image.get_width(), 260 / image.get_height())
-                    panel.loaded[kind] = pygame.transform.smoothscale(
-                        image, (max(1, int(image.get_width() * scale)),
-                                max(1, int(image.get_height() * scale))))
-                except (pygame.error, OSError):
-                    panel.loaded[kind] = None
-        hero = panel.loaded.get("hero")
-        if hero:
-            c.blit(hero, ((W - hero.get_width()) // 2, (H - hero.get_height()) // 2))
-        shade = gradient((W, H), (8, 6, 16), (8, 6, 16)).convert_alpha()
-        fade = pygame.Surface((W, H), pygame.SRCALPHA)
-        for x in range(0, W, 8):
-            alpha = int(235 - 175 * min(1.0, x / 1300.0))
-            fade.fill((8, 6, 16, alpha), (x, 0, 8, H))
-        c.blit(fade, (0, 0))
-        x, y = 120, 150
-        logo = panel.loaded.get("logo")
-        if logo:
-            c.blit(logo, (x, y))
-            y += logo.get_height() + 50
-        else:
-            for line in self.wrap(panel.title, self.f_big, 800)[:2]:
-                c.blit(self.f_big.render(line, True, WHITE), (x, y))
-                y += 72
-            y += 30
-        for fact in panel.facts():
-            c.blit(self.f_label.render(fact, True, MUTED), (x, y))
-            y += 46
+        page = self.page(panel.tile) or {"logo": None, "accent": None}
+        a, b = page["accent"] or (PURPLE, PINK)
+        x = 110
         buttons = panel.buttons
-        step = 92 if len(buttons) <= 3 else 76
-        y = min(max(y + 30, 500), H - 110 - step * len(buttons))
-        for i, (_, label) in enumerate(buttons):
-            row = pygame.Rect(x, y + i * step, 560, step - 14)
-            if i == panel.focus:
-                c.blit(round_corners(gradient(row.size, PURPLE, PINK), 18), row)
-            else:
-                pygame.draw.rect(c, CARD, row, border_radius=18)
-            text = self.f_tile.render(label, True, WHITE if i == panel.focus else MUTED)
-            c.blit(text, (row.x + 30, row.centery - text.get_height() // 2))
-        c.blit(self.f_small.render(panel.hint, True, MUTED), (x, H - 80))
+        focus = min(panel.focus, len(buttons) - 1)
+        high, y = 104, 690
+        # Title or logo, standing on top of the facts.
+        facts = panel.facts()
+        base = y - 62
+        if facts:
+            base -= 78
+            cx = x
+            for picture, fact in facts:
+                text = self.f_small.render(fact, True, WHITE)
+                chip = pygame.Rect(cx, base + 8, text.get_width() + 82, 56)
+                c.blit(ui.glass(chip.size, lerp(BG, WHITE, 0.14), 190, 28), chip)
+                image = ui.icon(picture, 26, lerp(b, WHITE, 0.55))
+                if image:
+                    c.blit(image, (chip.x + 22, chip.centery - 13))
+                c.blit(text, (chip.x + 60, chip.centery - text.get_height() // 2))
+                cx = chip.right + 16
+        if page["logo"]:
+            c.blit(page["logo"], (x, base - 30 - page["logo"].get_height()))
+        else:
+            lines = self.wrap(panel.title, self.f_hero, 1100)[:2]
+            for i, line in enumerate(lines):
+                c.blit(self.f_hero.render(line, True, WHITE), (x - 3, base - 34 - 88 * (len(lines) - i)))
+        # One big button, then icons that open up to show their name.
+        bx = x
+        for i, (action, label) in enumerate(buttons):
+            focused = i == focus
+            first = i == 0
+            reveal = self.focus_anim if focused and not first else 1.0
+            wide = self.pill_width(high, label, reveal) if focused or first else high
+            if first:
+                wide = max(wide, 340)
+            warn = action == "uninstall" and focused and panel.sure
+            colours = ui.RED if warn else (a, b)
+            self.draw_pill(pygame.Rect(bx, y, wide, high), panel.ICONS.get(action, "play")
+                           if not (action == "favourite" and panel.pinned) else "heartfull",
+                           label if focused or first else "", focused, colours[0], colours[1], radius=30)
+            bx += wide + 20
+        if panel.achievements:
+            done, count = sum(1 for g in panel.achievements if g["done"]), len(panel.achievements)
+            top = y + high + 44
+            image = ui.icon("trophy", 30, lerp(b, WHITE, 0.55))
+            if image:
+                c.blit(image, (x, top))
+            c.blit(self.f_label.render("%d of %d achievements" % (done, count), True, WHITE), (x + 48, top - 3))
+            track = pygame.Rect(x, top + 50, 620, 12)
+            c.blit(ui.glass(track.size, lerp(CARD, WHITE, 0.18), 220, 6), track)
+            if done:
+                c.blit(ui.bar((max(12, int(track.w * done / count)), 12), a, b, 6), track)
+        ui.hint(c, panel.hint, self.f_small, W - MARGIN, DOCK_Y + DOCK // 2, right=True)
 
     def draw_library(self):
         panel = self.panel
         c = self.canvas
         c.blit(self.background, (0, 0))
-        shade = pygame.Surface((W, H), pygame.SRCALPHA)
-        shade.fill((8, 6, 16, 150))
-        c.blit(shade, (0, 0))
         tiles = panel.games()
-        c.blit(self.f_big.render(panel.title, True, WHITE), (90, 56))
+        c.blit(self.f_big.render(panel.title, True, WHITE), (MARGIN, 44))
         count = self.f_label.render("%d game%s" % (len(tiles), "" if len(tiles) == 1 else "s"), True, MUTED)
-        c.blit(count, (W - 90 - count.get_width(), 76))
+        c.blit(count, (W - MARGIN - count.get_width(), 66))
         if not tiles:
             text = self.f_tile.render("No game with that name. Press X to search again.", True, MUTED)
             c.blit(text, ((W - text.get_width()) // 2, H // 2 - 20))
@@ -1099,17 +1343,20 @@ class Home:
             if tile.surface is None or tile.size != (w, h):
                 tile.size = (w, h)
                 tile.surface = self.render_tile(tile)
-            x, y = 90 + (i % cols) * (w + 28), 170 + row * (h + 40)
+            x, y = MARGIN + (i % cols) * (w + 32), 150 + row * (h + 44)
             if i == panel.index:
                 focused = (tile, x, y)
             else:
                 c.blit(tile.surface, (x, y))
         if focused:
             self.draw_tile(focused[0], focused[1], focused[2], True)
-            name = self.f_small.render(focused[0].name[:60], True, WHITE)
-            c.blit(name, (90, 132))
-        pygame.draw.rect(c, BG, (0, H - 84, W, 84))
-        c.blit(self.f_small.render(panel.hint, True, MUTED), (90, H - 56))
+        foot = H - 104
+        pygame.draw.rect(c, lerp(BG, CARD, 0.55), (0, foot, W, H - foot))
+        help_width = ui.hint(c, panel.hint, self.f_small, W - MARGIN, foot + 52, right=True)
+        if focused:
+            name = self.f_tile.render(ui.fit(focused[0].name, self.f_tile, W - 2 * MARGIN - help_width - 60),
+                                      True, WHITE)
+            c.blit(name, (MARGIN, foot + 52 - name.get_height() // 2))
 
     def start_sleep(self):
         """Play the sleep animation in this window, then put the PC to sleep."""
@@ -1424,6 +1671,8 @@ class Home:
                         self.back()
                     elif b in (B.CONTROLLER_BUTTON_X, B.CONTROLLER_BUTTON_Y):
                         self.details()
+                    elif b == B.CONTROLLER_BUTTON_START:
+                        self.to_dock()
                 elif event.type == B.KEYDOWN:
                     if event.key == B.K_LEFT:
                         self.move(-1, 0)
@@ -1447,6 +1696,8 @@ class Home:
                     self.back()
                 elif char in "xy":
                     self.details()
+                elif char == "m":
+                    self.to_dock()
             # Left stick moves too, with a repeat delay.
             if not self.overlay and now - self.last_axis_move > 0.22:
                 for pad_dev in self.controllers.values():
@@ -1473,7 +1724,10 @@ class Home:
                     self.panel_opened = now
                 self.panel_seen = self.panel
                 dirty = True
-            if self.fading or self.check_toast(now):
+            if self.page_new:
+                self.page_new = False
+                dirty = True
+            if self.fading or self.crossing or self.check_toast(now):
                 dirty = True
             if self.sleep_asked:
                 self.sleep_asked = False
@@ -1589,20 +1843,19 @@ def main():
         elif os.environ.get("REFLUXOS_HOME_PANEL") == "apps":
             home.panel = panels.AppsPanel(home)
         elif os.environ.get("REFLUXOS_HOME_PANEL") == "launch":
-            home.launch = {"appid": "0", "name": "Rocket League", "since": time.time() - 5,
+            home.launch = {"appid": "0", "name": "Ember Peaks", "since": time.time() - 5,
                            "seen": None, "hero": os.environ.get("REFLUXOS_HOME_HERO"),
                            "logo": None, "loaded": {}}
         elif os.environ.get("REFLUXOS_HOME_PANEL") == "game":
             home.panel = panels.GamePanel(home, home.rows[0][2][1])
             home.panel.achievements = [{"name": "a", "desc": "", "done": i < 12} for i in range(40)]
             home.panel.stats = {"minutes": 1234, "last": time.time() - 86400 * 3, "size": 23.4e9}
-            home.panel.art["hero"] = os.environ.get("REFLUXOS_HOME_HERO")
-            home.toast = ("Hades II is ready to play", time.time() + 5)
+            home.panel.focus = int(os.environ.get("REFLUXOS_HOME_FOCUS", "0"))
         elif os.environ.get("REFLUXOS_HOME_PANEL") == "downloads":
             home.panel = panels.DownloadsPanel(home)
             home.panel.loaded_at = time.time() + 99
-            home.panel.items = [{"name": "Forza Horizon 5", "percent": 42, "waiting": False},
-                                {"name": "Hades II", "percent": 0, "waiting": True}]
+            home.panel.items = [{"name": "Dune Runner", "percent": 42, "waiting": False},
+                                {"name": "Starfall", "percent": 0, "waiting": True}]
         elif os.environ.get("REFLUXOS_HOME_PANEL") == "library":
             home.panel = panels.LibraryPanel(home)
             home.panel.index = 9
@@ -1614,11 +1867,17 @@ def main():
         elif os.environ.get("REFLUXOS_HOME_PANEL") == "limits":
             home.panel = panels.LimitsPanel(home)
             home.panel.fake = True
+        elif os.environ.get("REFLUXOS_HOME_PANEL") == "power":
+            home.panel = panels.PowerPanel(home)
         elif os.environ.get("REFLUXOS_HOME_PANEL") == "update":
             home.panel = panels.UpdatePanel()
         if os.environ.get("REFLUXOS_HOME_DIALOG"):
             home.dialog = ("Shut down?", "poweroff")
-        home.update_scroll()
+        for _ in range(60):
+            home.update_scroll()
+        for tile in (home.focused_tile(), getattr(home.panel, "tile", None)):
+            if tile is not None and home.page_key(tile):
+                home.store_page(home.page_key(tile), home.make_page(home.page_key(tile), tile))
         home.draw()
         pygame.image.save(home.canvas, shot)
         return

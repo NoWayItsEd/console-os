@@ -235,7 +235,7 @@ class SettingsPanel:
 
 class ListPanel:
     """A panel of rows with a window of at most VISIBLE rows on screen."""
-    VISIBLE = 7
+    VISIBLE = 9
     animated = True
     name = ""
     hint = "A  Choose        B  Back"
@@ -281,6 +281,23 @@ class ListPanel:
 
     def back(self):
         return SettingsPanel(self.home)
+
+
+# ---- power ------------------------------------------------------------------
+
+class PowerPanel(ListPanel):
+    name = "Power"
+
+    def all_rows(self):
+        return [("suspend", "Sleep", ""), ("reboot", "Restart", ""), ("poweroff", "Shut down", "")]
+
+    def select(self):
+        row = self.all_rows()[self.index]
+        self.home.power(row[0], row[1])
+        return None
+
+    def back(self):
+        return None
 
 
 # ---- Wi-Fi ------------------------------------------------------------------
@@ -979,7 +996,7 @@ class WelcomePanel:
                     "Hold it for Steam's own menu."], "A  Next"
         return ["Two more things before you play:",
                 "Choose which streaming apps to show.",
-                "Update and Wi-Fi are in the System row."], \
+                "Wi-Fi and updates are in the row of icons at the bottom."], \
             "A  Choose streaming apps        B  Skip"
 
     def move(self, dx, dy):
@@ -1055,6 +1072,8 @@ class GamePanel:
     """One game: its artwork, how much it was played, and what to do with it."""
     animated = True
     game_page = True
+    ICONS = {"play": "play", "install": "downloads", "favourite": "heart", "achievements": "trophy",
+             "steam": "external", "uninstall": "trash"}
 
     def __init__(self, home, tile, parent=None):
         self.home = home
@@ -1069,11 +1088,12 @@ class GamePanel:
         self.busy = ""             # what is being done for this game right now
         self.stats = None
         self.achievements = None
-        self.art = {"hero": None, "logo": None}
-        self.loaded = {}
+        self.pinned = self.appid in favourites()
         self.hint = "A  Choose        B  Back"
 
         def work():
+            if os.environ.get("REFLUXOS_HOME_FAKE"):
+                return
             if self.shortcut or self.missing:
                 # Steam keeps no page, play time or uninstaller for these.
                 self.stats = {"minutes": -1, "last": tile.data.get("last", 0), "size": 0}
@@ -1083,21 +1103,16 @@ class GamePanel:
                     self.achievements = steamdata.achievements(self.appid, current_account())
                 except Exception:
                     self.achievements = None
-            for kind in ("hero", "logo"):
-                self.art[kind] = steamdata.find_big_art(self.appid, kind) \
-                    or steamdata.download_big_art(self.appid, kind)
         background(work)
 
     @property
     def buttons(self):
         if self.missing:
             return [("install", self.busy or "Install"), ("steam", "Open in Steam")]
-        pinned = self.appid in favourites()
         buttons = [("play", "Play"),
-                   ("favourite", "Remove from favourites" if pinned else "Add to favourites")]
+                   ("favourite", "Remove favourite" if self.pinned else "Add to favourites")]
         if self.achievements:
-            done = sum(1 for a in self.achievements if a["done"])
-            buttons.append(("achievements", "Achievements   %d of %d" % (done, len(self.achievements))))
+            buttons.append(("achievements", "Achievements"))
         if not self.shortcut:
             buttons += [("steam", "Open in Steam"),
                         ("uninstall", self.busy or ("Press A again to uninstall" if self.sure
@@ -1105,17 +1120,20 @@ class GamePanel:
         return buttons
 
     def facts(self):
+        """Short facts, each with the name of its icon."""
         if self.missing:
-            return ["Not installed"]
+            return [("downloads", "Not installed")]
         if self.stats is None:
             return []
-        return [text for text in (time_played(self.stats["minutes"]), last_played(self.stats["last"]),
-                                  disk_size(self.stats["size"])) if text]
+        facts = [("clock", time_played(self.stats["minutes"])), ("calendar", last_played(self.stats["last"])),
+                 ("disk", disk_size(self.stats["size"]))]
+        return [fact for fact in facts if fact[1]]
 
     def move(self, dx, dy):
+        # The buttons sit side by side, so left and right choose between them.
         self.sure = False
-        if dy:
-            self.focus = max(0, min(len(self.buttons) - 1, self.focus + dy))
+        if dx:
+            self.focus = max(0, min(len(self.buttons) - 1, self.focus + dx))
 
     def through_channel(self, doing, command, done, fallback):
         """Give Steam the command directly. If that does not work, show Steam's
@@ -1153,6 +1171,7 @@ class GamePanel:
             else:
                 pinned.append(self.appid)
             save_config(favorites=pinned)
+            self.pinned = self.appid in pinned
             self.home.reload()
             return True
         if action == "achievements":
@@ -1324,9 +1343,9 @@ class FriendsPanel(ListPanel):
         background(work)
 
     def all_rows(self):
-        rows = [("steam", "Open Steam's friends list", "")]
+        rows = [("friendslist", "Open Steam's friends list", "")]
         if self.fake:
-            return rows + [("friend", "Sam", "Playing Rocket League", "1"), ("friend", "Alex", "Online", "2"),
+            return rows + [("friend", "Sam", "Playing Neon Drift", "1"), ("friend", "Alex", "Online", "2"),
                            ("friend", "Jo", "Offline", "3"), ("friend", "Max", "", "4")]
         if self.people is None:
             return rows + [("wait", "Looking for your friends", "")]
@@ -1339,7 +1358,7 @@ class FriendsPanel(ListPanel):
     def select(self):
         rows, _ = self.window()
         row = rows[self.index]
-        if row[0] == "steam":
+        if row[0] == "friendslist":
             self.home.open_steam("steam://open/friends")
             return False
         if row[0] == "friend":
